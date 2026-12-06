@@ -113,6 +113,7 @@ sudo cp target/release/cx-terminal-gui /usr/local/bin/wezterm-gui
 | `cx fix` | Fix errors using AI assistance |
 | `cx explain` | Explain a command or concept |
 | `cx ai download` | Download the local CX model (~5 GB) for offline answers |
+| `python -m cx.dependency_conflict_predictor` | Pre-install apt/pip conflict prediction with confidence + suggestions |
 
 ### Core Capabilities
 
@@ -217,6 +218,8 @@ Ideas, questions, and show-and-tell go in [Discussions](https://github.com/cxlin
 <a name="license"></a>
 
 ## 📄 License
+
+See the [Changelog](https://github.com/cxlinux-ai/cx-core/blob/main/docs/changelog.md) for release notes.
 
 **Business Source License 1.1 (BSL 1.1)**
 

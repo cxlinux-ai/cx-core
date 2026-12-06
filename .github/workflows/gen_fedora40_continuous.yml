@@ -73,7 +73,7 @@ jobs:
       - name: "Install Rust"
         uses: dtolnay/rust-toolchain@stable
       - name: "Compile with sccache"
-        uses: mozilla-actions/sccache-action@v0.0.9
+        uses: mozilla-actions/sccache-action@v0.0.10
       - name: "Cache Rust Dependencies"
         uses: actions/cache@v4
         id: cache-cargo-vendor
@@ -120,7 +120,7 @@ jobs:
           mv ~/rpmbuild/RPMS/*/cx-mux-server-*.rpm cx-mux-server-nightly-fedora40.rpm
           mv ~/rpmbuild/RPMS/*/cx-terminal-*.rpm cx-terminal-nightly-fedora40.rpm
       - name: "Upload artifact"
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: "fedora40"
           path: "cx-terminal-*.rpm"
@@ -142,7 +142,7 @@ jobs:
       - name: "checkout repo"
         uses: actions/checkout@v4
       - name: "Download artifact"
-        uses: actions/download-artifact@v7
+        uses: actions/download-artifact@v8
         with:
           name: "fedora40"
       - name: "Checksum"
