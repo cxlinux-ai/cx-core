@@ -30,6 +30,7 @@ pub mod ask_context;
 pub mod ask_patterns;
 pub mod ask_response;
 pub mod daemon;
+pub mod install_intent;
 pub mod license;
 pub mod model_utils;
 pub mod new;
