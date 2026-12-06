@@ -109,6 +109,7 @@ sudo cp target/release/cx-terminal-gui /usr/local/bin/wezterm-gui
 | `cx fix` | Fix errors using AI assistance |
 | `cx explain` | Explain a command or concept |
 | `cx ai download` | Download the local CX model (~5 GB) for offline answers |
+| `python -m cx.dependency_conflict_predictor` | Pre-install apt/pip conflict prediction with confidence + suggestions |
 
 ### Core Capabilities
 
