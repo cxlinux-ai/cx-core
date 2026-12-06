@@ -481,40 +481,27 @@ pub struct FontConfiguration {
     inner: Rc<FontConfigInner>,
 }
 
-/// Suggest platform-specific font installation commands
-fn suggest_font_install(family: &str) -> String {
-    let family_lower = family.to_lowercase().replace(' ', "-");
-
-    // Common font package mappings
-    let (apt_pkg, brew_pkg) = match family.to_lowercase().as_str() {
-        f if f.contains("jetbrains") => ("fonts-jetbrains-mono", "font-jetbrains-mono"),
-        f if f.contains("fira") && f.contains("code") => ("fonts-firacode", "font-fira-code"),
-        f if f.contains("cascadia") => ("fonts-cascadia-code", "font-cascadia-code"),
-        f if f.contains("source code") => ("fonts-source-code-pro", "font-source-code-pro"),
-        f if f.contains("hack") => ("fonts-hack", "font-hack"),
-        f if f.contains("inconsolata") => ("fonts-inconsolata", "font-inconsolata"),
-        f if f.contains("ubuntu") && f.contains("mono") => ("fonts-ubuntu", "font-ubuntu-mono"),
-        f if f.contains("roboto") && f.contains("mono") => {
-            ("fonts-roboto-mono", "font-roboto-mono")
-        }
-        f if f.contains("noto") && f.contains("mono") => ("fonts-noto-mono", "font-noto-mono"),
-        _ => (
-            &*format!("fonts-{}", family_lower),
-            &*format!("font-{}", family_lower),
-        ),
+/// Debian/Ubuntu package name for a well-known font family, falling back to
+/// the conventional `fonts-<family>` naming for anything else.
+#[cfg(target_os = "linux")]
+fn debian_font_package(family: &str) -> String {
+    let lower = family.to_lowercase();
+    let known = match lower.as_str() {
+        f if f.contains("jetbrains") => Some("fonts-jetbrains-mono"),
+        f if f.contains("fira") && f.contains("code") => Some("fonts-firacode"),
+        f if f.contains("cascadia") => Some("fonts-cascadia-code"),
+        f if f.contains("source code") => Some("fonts-source-code-pro"),
+        f if f.contains("hack") => Some("fonts-hack"),
+        f if f.contains("inconsolata") => Some("fonts-inconsolata"),
+        f if f.contains("ubuntu") && f.contains("mono") => Some("fonts-ubuntu"),
+        f if f.contains("roboto") && f.contains("mono") => Some("fonts-roboto-mono"),
+        f if f.contains("noto") && f.contains("mono") => Some("fonts-noto-mono"),
+        _ => None,
     };
-
-    format!(
-        "To install '{family}':\n\
-         • Ubuntu/Debian: sudo apt install {apt}\n\
-         • macOS:         brew install --cask {brew}\n\
-         • Arch Linux:    Check AUR for ttf-{lower}\n\
-         • Manual:        Download from fonts.google.com or nerdfonts.com",
-        family = family,
-        apt = apt_pkg,
-        brew = brew_pkg,
-        lower = family_lower,
-    )
+    match known {
+        Some(pkg) => pkg.to_string(),
+        None => format!("fonts-{}", lower.replace(' ', "-")),
+    }
 }
 
 impl FontConfigInner {
@@ -833,6 +820,77 @@ impl FontConfigInner {
         Ok((handles, loaded))
     }
 
+    /// Returns the download URL for well-known programming fonts,
+    /// or `None` for unrecognised font names.
+    fn known_font_url(font_name: &str) -> Option<&'static str> {
+        let lower = font_name.to_lowercase();
+        if lower.contains("jetbrains") {
+            Some("https://github.com/JetBrains/JetBrainsMono")
+        } else if lower.contains("fira") {
+            Some("https://github.com/tonsky/FiraCode")
+        } else if lower.contains("cascadia") {
+            Some("https://github.com/microsoft/cascadia-code")
+        } else if lower.contains("source code") {
+            Some("https://github.com/adobe-fonts/source-code-pro")
+        } else if lower.contains("hack") {
+            Some("https://github.com/source-foundry/Hack")
+        } else if lower.contains("iosevka") {
+            Some("https://github.com/be5invis/Iosevka")
+        } else if lower.contains("victor mono") {
+            Some("https://github.com/rubjo/victor-mono")
+        } else {
+            None
+        }
+    }
+
+    /// Suggest installation command for a missing font based on the platform
+    fn suggest_font_install(&self, font_name: &str) -> String {
+        let font_slug = font_name.to_lowercase().replace(" ", "-");
+        let download_hint = match Self::known_font_url(font_name) {
+            Some(url) => format!("\n  - Or download from: {}", url),
+            None => String::from("\n  - Or manually download the font from its official website"),
+        };
+
+        #[cfg(target_os = "linux")]
+        {
+            let deb_package = debian_font_package(font_name);
+
+            format!(
+                "On Linux, you can install '{}' using your package manager:\n\
+                  - Debian/Ubuntu: sudo apt install {}\n\
+                  - Fedora: sudo dnf install {}\n\
+                  - Or manually install to ~/.local/share/fonts/{}",
+                font_name, deb_package, font_slug, download_hint
+            )
+        }
+
+        #[cfg(target_os = "macos")]
+        {
+            format!(
+                "On macOS, you can install '{}' using:\n\
+                  - Homebrew: brew install --cask font-{}{}",
+                font_name, font_slug, download_hint
+            )
+        }
+
+        #[cfg(target_os = "windows")]
+        {
+            format!(
+                "On Windows, you can install '{}' by:\n\
+                  - Using winget: winget search {}{}",
+                font_name, font_name, download_hint
+            )
+        }
+
+        #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
+        {
+            format!(
+                "Please install '{}' using your system's package manager.{}",
+                font_name, download_hint
+            )
+        }
+    }
+
     fn resolve_font_helper(
         &self,
         style: &TextStyle,
@@ -895,13 +953,18 @@ impl FontConfigInner {
                 };
 
                 // Suggest installation commands based on platform
-                let install_hint = suggest_font_install(&attr.family);
+                let install_hint = self.suggest_font_install(&attr.family);
 
                 config::show_error(&format!(
                     "{}{}.\n\n{}\n\nSee https://docs.cxlinux.com/terminal/fonts for more information",
                     explanation, styled_extra, install_hint
                 ));
             }
+        }
+
+        // Log which font is actually being used for the primary font
+        if let Some(first_handle) = handles.first() {
+            log::info!("Using font: {}", first_handle.names().full_name);
         }
 
         Ok((new_shaper(&*config, &handles)?, handles))
