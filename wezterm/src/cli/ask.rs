@@ -26,6 +26,7 @@ use std::process::Command;
 
 use super::ask_context::ProjectContext;
 use super::ask_patterns::PatternMatcher;
+use super::ask_response::{commands_from_envelope, parse_ai_text};
 use super::command_sandbox::{detect_sandbox_backend, run_sandboxed_shell, sandbox_backend_label};
 use super::execution_safety::{
     effective_auto_confirm, execution_gate, is_read_only_cx_cli, print_dry_run_preview,
@@ -35,6 +36,7 @@ use super::model_utils::{
     is_model_available as is_local_model_available, model_path, MODEL_FILENAME,
 };
 use super::ops::{append_audit, record_transaction};
+use super::package_guard::{self, Classification, Consent, Outcome};
 
 const CX_SYSTEM_PROMPT: &str = r#"You are a Linux command expert assistant. You can either:
 1. Answer directly if you have the knowledge
@@ -324,9 +326,11 @@ impl AskCommand {
             .with_n_threads_batch(4);
         let mut ctx = model.new_context(&backend, ctx_params)?;
 
-        // CX Terminal: Restore stderr now that model loading is complete
-        #[cfg(unix)]
-        drop(_stderr_guard);
+        // CX Terminal: keep stderr silenced until this function returns. `_stderr_guard`
+        // is declared before `backend`, `model` and `ctx`, so it drops after them and
+        // llama.cpp's teardown logging (`~llama_context: ...`) no longer reaches the
+        // user. Errors are returned, not printed, so nothing useful is hidden; use
+        // `--verbose` to see llama.cpp output.
 
         // CX Terminal: Augment system prompt with project context for better responses
         let context = ProjectContext::detect();
@@ -371,11 +375,12 @@ impl AskCommand {
         for _ in 0..max_tokens {
             let candidates = ctx.candidates();
             let mut candidates_data = LlamaTokenDataArray::from_iter(candidates, false);
-            let seed = std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map(|d| d.as_nanos() as u32)
-                .unwrap_or(42);
-            let token = candidates_data.sample_token(seed);
+            // CX Terminal: greedy decoding. Sampling the full distribution with a
+            // clock seed (temperature 1.0) gave a different command list on every
+            // run, sometimes adding interactive tools like `top` to "show memory
+            // usage". Shell suggestions should be the model's single best answer and
+            // the same answer each time.
+            let token = candidates_data.sample_token_greedy();
 
             if model.is_eog_token(token) {
                 break;
@@ -551,8 +556,9 @@ impl AskCommand {
             }
 
             // AI response
+            // CX Terminal: render the model's JSON / Markdown instead of printing it raw
             if let Some(ai_response) = json.get("response").and_then(|r| r.as_str()) {
-                println!("{}", ai_response);
+                println!("{}", parse_ai_text(ai_response).render());
                 return;
             }
 
@@ -572,58 +578,115 @@ impl AskCommand {
         if let Ok(json) = serde_json::from_str::<serde_json::Value>(response) {
             if let Some(cmd) = json.get("command").and_then(|c| c.as_str()) {
                 println!("{}", cmd);
+                return;
+            }
+            // CX Terminal: commands suggested inside an AI answer
+            for cmd in commands_from_envelope(&json) {
+                println!("{}", cmd);
             }
         }
     }
 
     fn maybe_execute_from_response(&self, response: &str) -> Result<()> {
         let json: serde_json::Value = serde_json::from_str(response)?;
-        let command = json.get("command").and_then(|c| c.as_str());
-        let command = match command {
-            Some(cmd) => cmd,
-            None => return Ok(()),
+
+        // CX Terminal: a pattern match carries one `command`; an AI answer carries its
+        // commands inside `response`. Both go through the same gates below.
+        let commands: Vec<String> = match json.get("command").and_then(|c| c.as_str()) {
+            Some(cmd) => vec![cmd.to_string()],
+            None => commands_from_envelope(&json),
         };
+        if commands.is_empty() {
+            return Ok(());
+        }
 
         let undo = json.get("undo").and_then(|u| u.as_str());
         let from_cx_pattern = json.get("status").and_then(|s| s.as_str()) == Some("cx_command");
 
         // Only pattern-matched read-only `cx …` lines may auto-run; never auto-run AI shell text.
-        if from_cx_pattern && is_read_only_cx_cli(command) {
-            return self.run_command_with_audit(command, undo);
+        if from_cx_pattern && commands.len() == 1 && is_read_only_cx_cli(&commands[0]) {
+            self.run_command_with_audit(&commands[0], undo)?;
+            return Ok(());
         }
 
-        print_dry_run_preview(&[command]);
+        // CX Terminal: package changes never run straight through `sh -c`. They are
+        // previewed with `apt-get -s`, confirmed and recorded by package_guard.
+        let commands: Vec<String> = commands
+            .iter()
+            .flat_map(|c| package_guard::split_and_chain(c))
+            .collect();
+        let classes: Vec<Classification> = commands
+            .iter()
+            .map(|c| package_guard::classify(c))
+            .collect();
+        let refusals: Vec<(&String, &String)> = commands
+            .iter()
+            .zip(&classes)
+            .filter_map(|(c, k)| match k {
+                Classification::Refused(why) => Some((c, why)),
+                _ => None,
+            })
+            .collect();
+        if !refusals.is_empty() {
+            eprintln!("\nNot running anything:");
+            for (cmd, why) in refusals {
+                eprintln!("  $ {}\n    {}", cmd, why);
+            }
+            return Ok(());
+        }
+
+        // CX Terminal: dry-run by default. Without `--execute` nothing runs, package
+        // changes included; with it, every path below still confirms.
+        let preview: Vec<&str> = commands.iter().map(String::as_str).collect();
+        print_dry_run_preview(&preview);
 
         let auto = effective_auto_confirm(self.execute, self.auto_confirm);
-        match execution_gate(self.execute, auto) {
-            ExecutionGate::PreviewOnly => {
-                append_audit(
-                    "dry_run_preview",
-                    Some(command),
-                    serde_json::json!({ "source": "cx ask" }),
-                )?;
-                return Ok(());
-            }
-            ExecutionGate::ConfirmFirst => {
-                if !stdin_is_interactive() {
-                    eprintln!(
-                        "\nNon-interactive stdin; not running. Use: cx ask --execute -y \"…\""
-                    );
-                    return Ok(());
-                }
-                eprintln!("\n  $ {}", command);
-                if !prompt_default_no("\nRun this? [y/N] ")? {
-                    eprintln!("\nCancelled or no input (default is No). Use --execute (-d) and type y, or -d -y without a TTY.");
-                    return Ok(());
-                }
-            }
-            ExecutionGate::RunNow => {}
+        let gate = execution_gate(self.execute, auto);
+        if gate == ExecutionGate::PreviewOnly {
+            append_audit(
+                "dry_run_preview",
+                Some(&commands.join(" && ")),
+                serde_json::json!({ "source": "cx ask" }),
+            )?;
+            return Ok(());
+        }
+        if gate == ExecutionGate::ConfirmFirst && !stdin_is_interactive() {
+            eprintln!("\nNon-interactive stdin; not running. Use: cx ask --execute -y \"…\"");
+            return Ok(());
         }
 
-        self.run_command_with_audit(command, undo)
+        if classes
+            .iter()
+            .any(|k| matches!(k, Classification::Package(_)))
+        {
+            // package_guard previews and asks per command, so no extra prompt here.
+            return self.execute_with_package_guard(&commands, &classes);
+        }
+
+        if gate == ExecutionGate::ConfirmFirst {
+            eprintln!("\nCommands to execute (in order, stops at the first failure):");
+            for command in &commands {
+                eprintln!("  $ {}", command);
+            }
+            if !prompt_default_no("\nRun this? [y/N] ")? {
+                eprintln!("\nCancelled or no input (default is No). Use --execute (-d) and type y, or -d -y without a TTY.");
+                return Ok(());
+            }
+        }
+
+        // `undo` describes the single pattern command it came with, not a command list.
+        let undo = if commands.len() == 1 { undo } else { None };
+        for command in &commands {
+            if !self.run_command_with_audit(command, undo)? {
+                break;
+            }
+        }
+        Ok(())
     }
 
-    fn run_command_with_audit(&self, command: &str, undo: Option<&str>) -> Result<()> {
+    /// Run one command in the sandbox, record it in the audit log (and the undo
+    /// transaction log when an undo is known). Returns whether it succeeded.
+    fn run_command_with_audit(&self, command: &str, undo: Option<&str>) -> Result<bool> {
         eprintln!("$ {}", command);
         let backend = detect_sandbox_backend();
         let status = run_sandboxed_shell(command)?;
@@ -651,7 +714,63 @@ impl AskCommand {
         if !success {
             eprintln!("Command failed with exit code: {:?}", status.code());
         }
+        Ok(success)
+    }
 
+    /// Run a command list that includes package changes: each package command is
+    /// previewed and confirmed on its own; other commands get their own `[y/N]`.
+    /// Stops at the first decline or failure.
+    fn execute_with_package_guard(
+        &self,
+        commands: &[String],
+        classes: &[Classification],
+    ) -> Result<()> {
+        eprintln!("\nCommands (each is confirmed separately; stops at the first No or failure):");
+        for command in commands {
+            eprintln!("  $ {}", command);
+        }
+
+        let consent = if self.auto_confirm {
+            Consent::Explicit
+        } else {
+            Consent::Prompt
+        };
+        let data_dir = package_guard::default_data_dir();
+        let mut runner = package_guard::SystemRunner;
+        let mut stderr = io::stderr();
+
+        for (command, class) in commands.iter().zip(classes) {
+            match class {
+                Classification::Package(pkg) => {
+                    let outcome = package_guard::guard(
+                        pkg,
+                        consent,
+                        &mut runner,
+                        &mut package_guard::stdin_answer,
+                        &mut stderr,
+                        data_dir.as_deref(),
+                    )?;
+                    if !matches!(outcome, Outcome::Executed { success: true, .. }) {
+                        return Ok(());
+                    }
+                }
+                _ => {
+                    if !self.auto_confirm {
+                        eprint!("\nRun `{}`? [y/N] ", command);
+                        io::stderr().flush()?;
+                        let yes = package_guard::stdin_answer()
+                            .map_or(false, |a| a.trim().eq_ignore_ascii_case("y"));
+                        if !yes {
+                            eprintln!("Aborted.");
+                            return Ok(());
+                        }
+                    }
+                    if !self.run_command_with_audit(command, None)? {
+                        return Ok(());
+                    }
+                }
+            }
+        }
         Ok(())
     }
 }
