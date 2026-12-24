@@ -16,7 +16,8 @@ env:
 jobs:
   test:
     name: Test Suite
-    runs-on: ubuntu-latest
+    # The release we ship for. On 26.04 the SFTP symlink tests fail (libssh vs newer sshd).
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
 
@@ -41,9 +42,9 @@ jobs:
             ~/.cargo/registry/cache/
             ~/.cargo/git/db/
             target/
-          key: ${{ runner.os }}-cargo-test-${{ hashFiles('**/Cargo.lock') }}
+          key: ubuntu-24.04-cargo-test-${{ hashFiles('**/Cargo.lock') }}
           restore-keys: |
-            ${{ runner.os }}-cargo-test-
+            ubuntu-24.04-cargo-test-
 
       - name: Install dependencies
         run: |

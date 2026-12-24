@@ -140,7 +140,9 @@ impl SetupCommand {
         self.update_rc_file(&home, ".zshrc", &zsh_script)?;
 
         println!("\n✅ CX Terminal shell integration installed!");
-        println!("The integration will capture errors and allow 'cx fix' to read them automatically.");
+        println!(
+            "The integration will capture errors and allow 'cx fix' to read them automatically."
+        );
         println!("\nTo activate now, run:");
         println!("  source ~/.bashrc  # if using Bash");
         println!("  source ~/.zshrc   # if using Zsh");
@@ -148,23 +150,29 @@ impl SetupCommand {
         Ok(())
     }
 
-    fn update_rc_file(&self, home: &str, rc_name: &str, script_path: &std::path::Path) -> Result<()> {
+    fn update_rc_file(
+        &self,
+        home: &str,
+        rc_name: &str,
+        script_path: &std::path::Path,
+    ) -> Result<()> {
         let rc_path = std::path::Path::new(home).join(rc_name);
         if !rc_path.exists() {
             return Ok(()); // Skip if shell is not present
         }
 
         let content = std::fs::read_to_string(&rc_path)?;
-        let source_line = format!("source ~/.cx/shell/{}", script_path.file_name().unwrap().to_str().unwrap());
+        let source_line = format!(
+            "source ~/.cx/shell/{}",
+            script_path.file_name().unwrap().to_str().unwrap()
+        );
 
         if content.contains(&source_line) {
             println!("  ℹ️ Shell integration already present in {}", rc_name);
             return Ok(());
         }
 
-        let mut file = std::fs::OpenOptions::new()
-            .append(true)
-            .open(&rc_path)?;
+        let mut file = std::fs::OpenOptions::new().append(true).open(&rc_path)?;
 
         writeln!(file, "\n# CX Terminal Shell Integration")?;
         writeln!(file, "{}", source_line)?;

@@ -385,13 +385,15 @@ pub fn has_feature(info: &LicenseInfo, feature: &str) -> bool {
     info.features.contains(&feature.to_string())
 }
 
+/// Tests that change process-wide environment variables must hold this lock.
+#[cfg(test)]
+pub(crate) static ENV_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use chrono::Duration;
-    use std::sync::{Mutex, MutexGuard};
-
-    static ENV_TEST_LOCK: Mutex<()> = Mutex::new(());
+    use std::sync::MutexGuard;
 
     struct EnvRestore {
         saved: Vec<(String, Option<String>)>,
