@@ -545,10 +545,9 @@ pub fn resolve_relative_cwd(cwd: Option<OsString>) -> anyhow::Result<Option<Stri
 
 #[cfg(test)]
 mod license_cli_tests {
+    use super::license::ENV_TEST_LOCK;
     use super::*;
-    use std::sync::{Mutex, MutexGuard};
-
-    static ENV_TEST_LOCK: Mutex<()> = Mutex::new(());
+    use std::sync::MutexGuard;
 
     struct EnvRestore {
         saved: Vec<(String, Option<String>)>,
