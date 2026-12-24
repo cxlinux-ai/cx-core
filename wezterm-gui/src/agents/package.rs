@@ -225,16 +225,18 @@ fn normalize_package_request(input: &str) -> String {
     input
         .to_lowercase()
         .split_whitespace()
-        .map(|word| match word.trim_matches(|c: char| !c.is_alphanumeric() && c != '-') {
-            "instal" | "isntall" | "isntal" => "install",
-            "pyhton" | "pythn" => "python",
-            "dockr" | "docer" => "docker",
-            "kubernets" | "kubernetess" | "k8s" => "kubernetes",
-            "ngnix" => "nginx",
-            "machne" => "machine",
-            "lerning" | "leaning" => "learning",
-            other => other,
-        })
+        .map(
+            |word| match word.trim_matches(|c: char| !c.is_alphanumeric() && c != '-') {
+                "instal" | "isntall" | "isntal" => "install",
+                "pyhton" | "pythn" => "python",
+                "dockr" | "docer" => "docker",
+                "kubernets" | "kubernetess" | "k8s" => "kubernetes",
+                "ngnix" => "nginx",
+                "machne" => "machine",
+                "lerning" | "leaning" => "learning",
+                other => other,
+            },
+        )
         .collect::<Vec<_>>()
         .join(" ")
 }
@@ -313,7 +315,9 @@ fn parse_natural_install(original: &str, input: &str) -> Option<PackageCommand> 
                 .map(str::to_string)
                 .collect(),
             confidence: 82,
-            reasoning: "I understood this as container tooling plus the Kubernetes command-line client.".to_string(),
+            reasoning:
+                "I understood this as container tooling plus the Kubernetes command-line client."
+                    .to_string(),
         });
     }
 
@@ -488,7 +492,12 @@ impl PackageAgent {
         ])
     }
 
-    fn clarify_install(&self, query: &str, reason: &str, suggestions: Vec<String>) -> AgentResponse {
+    fn clarify_install(
+        &self,
+        query: &str,
+        reason: &str,
+        suggestions: Vec<String>,
+    ) -> AgentResponse {
         AgentResponse::success(format!(
             "I understood the request, but need clarification before choosing packages.\nRequest: {}\nReasoning: {}\nConfidence: 45%",
             query, reason
@@ -786,12 +795,7 @@ impl Agent for PackageAgent {
                 packages,
                 confidence,
                 reasoning,
-            } => self.install_packages(
-                &packages,
-                Some(confidence),
-                Some(&reasoning),
-                Some(&query),
-            ),
+            } => self.install_packages(&packages, Some(confidence), Some(&reasoning), Some(&query)),
             PackageCommand::Clarify {
                 query,
                 reason,
