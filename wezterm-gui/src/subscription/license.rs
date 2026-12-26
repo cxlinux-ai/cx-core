@@ -375,6 +375,71 @@ fn write_private_license_file(path: &std::path::Path, contents: &[u8]) -> std::i
     std::fs::write(path, contents)
 }
 
+/// CX Terminal: the device ID that `cx activate` registered with the license server.
+///
+/// Must stay identical to `generate_hardware_id` in `wezterm/src/cli/license.rs`; a
+/// test in each crate pins the same value.
+fn activation_hardware_id() -> String {
+    activation_hardware_id_from(
+        Some(&gethostname::gethostname().to_string_lossy()),
+        std::fs::read_to_string("/etc/machine-id").ok().as_deref(),
+        std::env::var("USER").ok().as_deref(),
+    )
+}
+
+fn activation_hardware_id_from(
+    hostname: Option<&str>,
+    machine_id: Option<&str>,
+    user: Option<&str>,
+) -> String {
+    use std::collections::hash_map::DefaultHasher;
+    use std::hash::{Hash, Hasher};
+
+    let mut hasher = DefaultHasher::new();
+    if let Some(hostname) = hostname {
+        hostname.hash(&mut hasher);
+    }
+    if let Some(machine_id) = machine_id {
+        machine_id.trim().hash(&mut hasher);
+    }
+    if let Some(user) = user {
+        user.hash(&mut hasher);
+    }
+    format!("{:016x}", hasher.finish())
+}
+
+/// The license server's answer to `/validate`.
+#[derive(Debug, Deserialize)]
+struct ValidationReply {
+    valid: bool,
+    tier: Option<String>,
+    expires_at: Option<DateTime<Utc>>,
+    error: Option<String>,
+}
+
+impl ValidationReply {
+    /// CX Terminal: a renewal moves `expires_at` on the server only, so the local
+    /// copy has to follow it or a paying customer is locked out.
+    fn apply_to(self, license: &mut License) -> Result<(), LicenseError> {
+        if !self.valid {
+            return Err(LicenseError::InvalidKey(
+                self.error.unwrap_or_else(|| "License rejected".into()),
+            ));
+        }
+        if let Some(tier) = self.tier.as_deref().and_then(SubscriptionTier::from_str) {
+            license.tier = tier;
+        }
+        if let Some(expires_at) = self.expires_at {
+            license.expires_at = expires_at;
+        }
+        if license.is_expired() {
+            return Err(LicenseError::Expired);
+        }
+        license.last_validated = Some(Utc::now());
+        Ok(())
+    }
+}
+
 /// License validator
 pub struct LicenseValidator {
     /// License file path
@@ -497,9 +562,8 @@ impl LicenseValidator {
         let response = client
             .post(format!("{}/validate", self.server_url))
             .json(&serde_json::json!({
-                "license_id": license.id,
                 "license_key": license.key,
-                "hardware_fingerprint": self.hardware_fingerprint.to_string(),
+                "hardware_id": activation_hardware_id(),
             }))
             .send()
             .await
@@ -518,8 +582,11 @@ impl LicenseValidator {
             )));
         }
 
-        // Update last validated time
-        license.last_validated = Some(Utc::now());
+        let reply: ValidationReply = response
+            .json()
+            .await
+            .map_err(|e| LicenseError::InvalidFormat(e.to_string()))?;
+        reply.apply_to(license)?;
 
         // Save updated license
         self.save_license(license)?;
@@ -644,6 +711,58 @@ mod tests {
         );
 
         assert!(license.is_expired());
+    }
+
+    /// Same inputs and value as the test in `wezterm/src/cli/license.rs`.
+    #[test]
+    fn activation_hardware_id_matches_the_cli() {
+        assert_eq!(
+            activation_hardware_id_from(Some("host"), Some("0123456789abcdef\n"), Some("alice")),
+            "849db3635bb69521"
+        );
+    }
+
+    #[test]
+    fn validation_reply_renews_or_rejects() {
+        let expired = || {
+            License::new(
+                "k".into(),
+                "user@example.com".into(),
+                SubscriptionTier::Core,
+                "k".into(),
+                Utc::now() - Duration::days(1),
+            )
+        };
+        let apply = |json: serde_json::Value, license: &mut License| {
+            serde_json::from_value::<ValidationReply>(json)
+                .unwrap()
+                .apply_to(license)
+        };
+
+        let mut license = expired();
+        let next = Utc::now() + Duration::days(30);
+        apply(
+            serde_json::json!({"valid": true, "tier": "pro", "expires_at": next}),
+            &mut license,
+        )
+        .unwrap();
+        assert_eq!(license.tier, SubscriptionTier::Pro);
+        assert_eq!(license.expires_at, next);
+        assert!(license.last_validated.is_some());
+
+        let mut license = expired();
+        assert!(matches!(
+            apply(serde_json::json!({"valid": true}), &mut license),
+            Err(LicenseError::Expired)
+        ));
+        assert!(matches!(
+            apply(
+                serde_json::json!({"valid": false, "error": "revoked"}),
+                &mut license
+            ),
+            Err(LicenseError::InvalidKey(_))
+        ));
+        assert!(license.last_validated.is_none());
     }
 
     #[test]

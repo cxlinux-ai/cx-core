@@ -1,6 +1,6 @@
 //! License enforcement at startup
 //!
-//! Ensures users have a valid license (including free tier) before using CX Terminal.
+//! The free Core tier needs no license. A license that is present must be valid.
 
 use super::{get_subscription_manager, License, LicenseError, LicenseValidator, SubscriptionTier};
 use anyhow::{anyhow, Result};
@@ -10,8 +10,8 @@ use anyhow::{anyhow, Result};
 pub enum LicenseCheckResult {
     /// License is valid
     Valid(License),
-    /// No license found - need registration
-    NeedsRegistration,
+    /// No license found: the free Core tier applies
+    Unlicensed,
     /// License expired
     Expired,
     /// License invalid (hardware mismatch, revoked, etc.)
@@ -48,7 +48,7 @@ pub fn check_license_on_startup() -> LicenseCheckResult {
 
             LicenseCheckResult::Valid(license.clone())
         }
-        None => LicenseCheckResult::NeedsRegistration,
+        None => LicenseCheckResult::Unlicensed,
     }
 }
 
@@ -60,13 +60,22 @@ pub fn enforce_license() -> Result<()> {
             log::info!("License valid, proceeding with startup");
             Ok(())
         }
-        LicenseCheckResult::NeedsRegistration => {
-            log::warn!("No license found - registration required");
-            show_registration_required();
-            Err(anyhow!("CX Terminal requires registration. Please visit https://cxlinux.com/pricing to get started."))
+        LicenseCheckResult::Unlicensed => {
+            // CX Terminal: the free Core tier needs no key. Without a license the
+            // subscription manager uses Core, so paid features stay gated.
+            log::info!("No license found, starting on the free Core tier");
+            Ok(())
         }
         LicenseCheckResult::Expired => {
-            log::warn!("License expired");
+            // CX Terminal: the stored date is from activation or the last check, so a
+            // renewed subscription looks expired until the server is asked.
+            match try_online_validation() {
+                Ok(()) => {
+                    log::info!("License renewed, proceeding with startup");
+                    return Ok(());
+                }
+                Err(e) => log::warn!("License expired: {}", e),
+            }
             show_license_expired();
             Err(anyhow!(
                 "Your CX Terminal license has expired. Please renew at https://cxlinux.com/pricing"
@@ -96,38 +105,6 @@ pub fn enforce_license() -> Result<()> {
             }
         }
     }
-}
-
-/// Show registration required dialog/message
-fn show_registration_required() {
-    // Show toast notification with click-to-open URL
-    wezterm_toast_notification::persistent_toast_notification_with_click_to_open_url(
-        "CX Terminal - Registration Required",
-        "Click here to register at cxlinux.com/pricing",
-        "https://cxlinux.com/pricing",
-    );
-
-    // Also print to stderr for terminal users
-    eprintln!();
-    eprintln!("╔══════════════════════════════════════════════════════════════╗");
-    eprintln!("║               CX Terminal - Registration Required            ║");
-    eprintln!("╠══════════════════════════════════════════════════════════════╣");
-    eprintln!("║                                                              ║");
-    eprintln!("║  CX Terminal requires registration to use.                   ║");
-    eprintln!("║                                                              ║");
-    eprintln!("║  Free tier includes:                                         ║");
-    eprintln!("║  • 1 system                                                  ║");
-    eprintln!("║  • 3 AI agents                                               ║");
-    eprintln!("║  • 50 AI queries/day                                         ║");
-    eprintln!("║  • Local LLM support                                         ║");
-    eprintln!("║                                                              ║");
-    eprintln!("║  Register at: https://cxlinux.com/pricing                    ║");
-    eprintln!("║                                                              ║");
-    eprintln!("║  After registration, activate with:                          ║");
-    eprintln!("║  cx activate <your-license-key>                              ║");
-    eprintln!("║                                                              ║");
-    eprintln!("╚══════════════════════════════════════════════════════════════╝");
-    eprintln!();
 }
 
 /// Show license expired dialog/message
@@ -232,12 +209,12 @@ mod tests {
 
     #[test]
     fn test_license_check_no_license() {
-        // Without a license file, should return NeedsRegistration
+        // Without a license file, should return Unlicensed
         // This test relies on no license being present
         let result = check_license_on_startup();
         assert!(matches!(
             result,
-            LicenseCheckResult::NeedsRegistration | LicenseCheckResult::Valid(_)
+            LicenseCheckResult::Unlicensed | LicenseCheckResult::Valid(_)
         ));
     }
 }

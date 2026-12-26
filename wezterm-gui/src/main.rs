@@ -1236,8 +1236,7 @@ fn run() -> anyhow::Result<()> {
         std::env::set_var("SSH_AUTH_SOCK", value);
     }
 
-    // Enforce license requirements before proceeding
-    // Users must register (even for free tier) before using CX Terminal
+    // CX Terminal: a license is optional (free Core tier) but must be valid if present
     subscription::enforce_license()?;
 
     let sub = match opts.cmd.as_ref().cloned() {

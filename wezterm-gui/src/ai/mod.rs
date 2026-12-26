@@ -21,7 +21,7 @@ mod provider;
 mod widget;
 
 pub use chat::{ChatHistory, ChatMessage, ChatRole};
-pub use claude::ClaudeProvider;
+pub use claude::{claude_model, ClaudeProvider, DEFAULT_CLAUDE_MODEL};
 pub use llamacpp::{LlamaCppProvider, CX_SYSTEM_PROMPT};
 pub use ollama::{create_local_provider, OllamaProvider};
 pub use panel::{AIPanel, AIPanelState, EnvironmentInfo, TerminalContext};
@@ -323,7 +323,7 @@ impl AIProviderType {
     pub fn default_model(&self) -> &'static str {
         match self {
             Self::None => "",
-            Self::Claude => "claude-3-5-sonnet-20241022",
+            Self::Claude => DEFAULT_CLAUDE_MODEL,
             Self::OpenAI => "gpt-4-turbo-preview",
             Self::Local => "llama3",
             Self::CXLinux => "cxlinux-ai-7b-Q4_K_M",
