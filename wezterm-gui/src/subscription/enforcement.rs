@@ -100,7 +100,7 @@ pub fn enforce_license() -> Result<()> {
                 Err(e) => {
                     log::error!("Online validation failed: {}", e);
                     show_validation_required();
-                    Err(anyhow!("Unable to validate license. Please check your internet connection or contact support@cxlinux.com"))
+                    Err(anyhow!("Unable to validate license. Please check your internet connection, run `cx activate <your-license-key>` again, or contact support@cxlinux.com"))
                 }
             }
         }
@@ -162,7 +162,7 @@ fn show_license_invalid(reason: &str) {
 fn show_validation_required() {
     wezterm_toast_notification::persistent_toast_notification(
         "CX Terminal - Validation Required",
-        "License validation required. Please connect to the internet.",
+        "Connect to the internet. If you are online, run: cx activate <your-license-key>",
     );
 
     eprintln!();
@@ -174,6 +174,9 @@ fn show_validation_required() {
     eprintln!("║  (Offline grace period: 7 days)                              ║");
     eprintln!("║                                                              ║");
     eprintln!("║  Please ensure you have an internet connection and try again.║");
+    eprintln!("║                                                              ║");
+    eprintln!("║  If you are online, activate this device again:              ║");
+    eprintln!("║  cx activate <your-license-key>                              ║");
     eprintln!("║                                                              ║");
     eprintln!("║  Contact: support@cxlinux.com                                ║");
     eprintln!("║                                                              ║");
