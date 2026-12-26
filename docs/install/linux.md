@@ -161,8 +161,8 @@ hide:
     ### Install
 
     ```bash
-    sudo install -Dm755 target/release/wezterm /usr/bin/cx-terminal
-    sudo install -Dm755 target/release/wezterm-gui /usr/bin/cx-terminal-gui
+    sudo install -Dm755 target/release/cx-terminal /usr/bin/cx-terminal
+    sudo install -Dm755 target/release/cx-terminal-gui /usr/bin/cx-terminal-gui
     ```
 
 ---

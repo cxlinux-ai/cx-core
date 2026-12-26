@@ -134,9 +134,9 @@ cargo clippy --workspace
 ## Binary Locations
 
 After `cargo build --release`:
-- `target/release/wezterm` - CLI binary
-- `target/release/wezterm-gui` - GUI binary
-- `target/release/wezterm-mux-server` - Multiplexer server
+- `target/release/cx-terminal` - CLI binary
+- `target/release/cx-terminal-gui` - GUI binary
+- `target/release/cx-mux-server` - Multiplexer server
 
 ## Notes
 
