@@ -14,10 +14,11 @@ You may not use this file except in compliance with the License.
 
 use anyhow::Result;
 use clap::Parser;
-use std::io::{self, Write};
-use std::process::Command;
+use std::io::Write;
+use std::path::Path;
 
 use super::ask::AskCommand;
+use super::execution_safety::effective_auto_confirm;
 use super::install_intent::{resolve_install_intent, InstallPlan, InstallPlanStatus};
 
 /// Install packages or software using natural language
@@ -48,14 +49,8 @@ impl InstallCommand {
     pub fn run(&self) -> Result<()> {
         let query = self.description.join(" ");
 
-        if handle_install_intent(&query, self.auto_confirm, false)? {
-            return Ok(());
-        }
-
-        let query = format!("install {}", query);
-
         let ask = AskCommand {
-            query: vec![query],
+            query: vec![format!("install {}", query)],
             execute: self.execute,
             auto_confirm: self.auto_confirm,
             local_only: self.local_only,
@@ -63,6 +58,9 @@ impl InstallCommand {
             verbose: self.verbose,
         };
 
+        if handle_install_intent(&query, &ask)? {
+            return Ok(());
+        }
         ask.run()
     }
 }
@@ -71,6 +69,7 @@ impl InstallCommand {
 #[derive(Debug, Parser, Clone)]
 pub struct SetupCommand {
     /// What to setup (natural language description)
+    /// (`shell` installs the shell integration; `shell --remove` removes it)
     #[arg(trailing_var_arg = true, required = true)]
     pub description: Vec<String>,
 
@@ -91,20 +90,17 @@ pub struct SetupCommand {
 
 impl SetupCommand {
     pub fn run(&self) -> Result<()> {
-        if self.description.len() == 1 && self.description[0] == "shell" {
-            return self.setup_shell();
+        let words: Vec<&str> = self.description.iter().map(String::as_str).collect();
+        match words.as_slice() {
+            ["shell"] => return self.setup_shell(),
+            ["shell", "--remove"] => return remove_shell_integration(&home_dir()?),
+            _ => {}
         }
 
         let query = self.description.join(" ");
 
-        if handle_install_intent(&query, self.auto_confirm, false)? {
-            return Ok(());
-        }
-
-        let query = format!("setup {}", query);
-
         let ask = AskCommand {
-            query: vec![query],
+            query: vec![format!("setup {}", query)],
             execute: self.execute,
             auto_confirm: self.auto_confirm,
             local_only: self.local_only,
@@ -112,116 +108,134 @@ impl SetupCommand {
             verbose: self.verbose,
         };
 
+        if handle_install_intent(&query, &ask)? {
+            return Ok(());
+        }
         ask.run()
     }
 
     fn setup_shell(&self) -> Result<()> {
-        let home = std::env::var("HOME").unwrap_or_default();
-        if home.is_empty() {
-            anyhow::bail!("HOME environment variable not set");
-        }
-        let cx_dir = std::path::Path::new(&home).join(".cx");
-        let shell_dir = cx_dir.join("shell");
-        std::fs::create_dir_all(&shell_dir)?;
-
-        let bash_script = shell_dir.join("bash_integration.sh");
-        let zsh_script = shell_dir.join("zsh_integration.sh");
-
-        // We embed the script contents here so they are available in the binary
-        let bash_content = include_str!("../../../assets/shell/bash_integration.sh");
-        let zsh_content = include_str!("../../../assets/shell/zsh_integration.sh");
-
-        std::fs::write(&bash_script, bash_content)?;
-        std::fs::write(&zsh_script, zsh_content)?;
-
-        // Update .bashrc
-        self.update_rc_file(&home, ".bashrc", &bash_script)?;
-        // Update .zshrc
-        self.update_rc_file(&home, ".zshrc", &zsh_script)?;
-
-        println!("\n✅ CX Terminal shell integration installed!");
-        println!(
-            "The integration will capture errors and allow 'cx fix' to read them automatically."
-        );
-        println!("\nTo activate now, run:");
-        println!("  source ~/.bashrc  # if using Bash");
-        println!("  source ~/.zshrc   # if using Zsh");
-
-        Ok(())
-    }
-
-    fn update_rc_file(
-        &self,
-        home: &str,
-        rc_name: &str,
-        script_path: &std::path::Path,
-    ) -> Result<()> {
-        let rc_path = std::path::Path::new(home).join(rc_name);
-        if !rc_path.exists() {
-            return Ok(()); // Skip if shell is not present
-        }
-
-        let content = std::fs::read_to_string(&rc_path)?;
-        let source_line = format!(
-            "source ~/.cx/shell/{}",
-            script_path.file_name().unwrap().to_str().unwrap()
-        );
-
-        if content.contains(&source_line) {
-            println!("  ℹ️ Shell integration already present in {}", rc_name);
-            return Ok(());
-        }
-
-        let mut file = std::fs::OpenOptions::new().append(true).open(&rc_path)?;
-
-        writeln!(file, "\n# CX Terminal Shell Integration")?;
-        writeln!(file, "{}", source_line)?;
-        println!("  ✅ Added integration to {}", rc_name);
-
-        Ok(())
+        install_shell_integration(&home_dir()?)
     }
 }
 
-fn handle_install_intent(
-    description: &str,
-    auto_confirm: bool,
-    handle_unknown: bool,
-) -> Result<bool> {
+/// Startup file, script name and script for each supported shell. The scripts are
+/// embedded so the installed binary does not depend on the source tree.
+const SHELL_INTEGRATIONS: [(&str, &str, &str); 2] = [
+    (
+        ".bashrc",
+        "bash_integration.sh",
+        include_str!("../../../assets/shell/bash_integration.sh"),
+    ),
+    (
+        ".zshrc",
+        "zsh_integration.sh",
+        include_str!("../../../assets/shell/zsh_integration.sh"),
+    ),
+];
+const SHELL_INTEGRATION_MARKER: &str = "# CX Terminal Shell Integration";
+
+fn home_dir() -> Result<std::path::PathBuf> {
+    match std::env::var_os("HOME") {
+        Some(home) if !home.is_empty() => Ok(home.into()),
+        _ => anyhow::bail!("HOME environment variable not set"),
+    }
+}
+
+fn install_shell_integration(home: &Path) -> Result<()> {
+    let shell_dir = home.join(".cx").join("shell");
+    std::fs::create_dir_all(&shell_dir)?;
+
+    let mut configured = Vec::new();
+    for (rc_name, script_name, script) in SHELL_INTEGRATIONS {
+        std::fs::write(shell_dir.join(script_name), script)?;
+
+        let rc_path = home.join(rc_name);
+        if !rc_path.exists() {
+            continue; // Shell not in use
+        }
+        let script_ref = format!("~/.cx/shell/{}", script_name);
+        if std::fs::read_to_string(&rc_path)?.contains(&script_ref) {
+            println!("  Shell integration already present in {}", rc_name);
+        } else {
+            let mut file = std::fs::OpenOptions::new().append(true).open(&rc_path)?;
+            writeln!(file, "\n{}", SHELL_INTEGRATION_MARKER)?;
+            // Guarded: `cx clean-local-data` deletes ~/.cx, and new shells must
+            // still start cleanly after that.
+            writeln!(file, "[ ! -f {0} ] || source {0}", script_ref)?;
+            println!("  Added integration to {}", rc_name);
+        }
+        configured.push(rc_name);
+    }
+
+    if configured.is_empty() {
+        anyhow::bail!(
+            "no ~/.bashrc or ~/.zshrc found, so nothing was enabled. Create one and run this again"
+        );
+    }
+
+    println!("\n✅ CX Terminal shell integration installed!");
+    println!("When a command fails, `cx fix` knows which command it was and its exit code.");
+    println!("\nTo activate it in this shell, run:");
+    for rc_name in configured {
+        println!("  source ~/{}", rc_name);
+    }
+    println!("\nTo remove it: cx setup shell --remove");
+    Ok(())
+}
+
+fn remove_shell_integration(home: &Path) -> Result<()> {
+    for (rc_name, script_name, _) in SHELL_INTEGRATIONS {
+        let script_ref = format!("~/.cx/shell/{}", script_name);
+        let rc_path = home.join(rc_name);
+        if rc_path.exists() {
+            let content = std::fs::read_to_string(&rc_path)?;
+            if content.contains(&script_ref) {
+                let kept: String = content
+                    .split_inclusive('\n')
+                    .filter(|line| {
+                        !line.contains(&script_ref) && line.trim() != SHELL_INTEGRATION_MARKER
+                    })
+                    .collect();
+                std::fs::write(&rc_path, kept)?;
+                println!("  Removed integration from {}", rc_name);
+            }
+        }
+        let script_path = home.join(".cx").join("shell").join(script_name);
+        if script_path.exists() {
+            std::fs::remove_file(script_path)?;
+        }
+    }
+    println!("Shell integration removed. Shells that are already open keep it until they exit.");
+    Ok(())
+}
+
+/// Answer a request that matches a built-in package profile. Returns false when none
+/// matches, so the caller asks the AI instead.
+///
+/// CX Terminal: the command goes through the same path as every other suggestion:
+/// preview by default, `apt-get -s` simulation, confirmation and an undo record.
+fn handle_install_intent(description: &str, ask: &AskCommand) -> Result<bool> {
     let plan = resolve_install_intent(description);
 
     match plan.status {
         InstallPlanStatus::Ready => {
             print_install_plan(&plan);
-            if let Some(command) = plan.apt_command(auto_confirm) {
-                println!("Command: {}", command);
-
-                if auto_confirm || confirm_install()? {
-                    let mut command = Command::new("sudo");
-                    command.arg("apt").arg("install");
-                    if auto_confirm {
-                        command.arg("-y");
-                    }
-                    command.args(&plan.packages);
-
-                    let status = command.status()?;
-
-                    if !status.success() {
-                        eprintln!("Command failed with exit code: {:?}", status.code());
-                    }
-                } else {
-                    eprintln!("Cancelled.");
-                }
+            // `-y` belongs to apt only when `cx` itself was told to skip the prompt.
+            let auto = effective_auto_confirm(ask.execute, ask.auto_confirm);
+            if let Some(command) = plan.apt_command(auto) {
+                ask.warn_if_yes_is_ignored();
+                let response = serde_json::json!({
+                    "status": "install_plan",
+                    "command": command,
+                });
+                ask.handle_response(&response.to_string())?;
             }
             Ok(true)
         }
         InstallPlanStatus::NeedsClarification => {
             print_install_plan(&plan);
             println!("Please clarify what you want installed before I run a command.");
-            Ok(true)
-        }
-        InstallPlanStatus::Unknown if handle_unknown => {
-            print_install_plan(&plan);
-            println!("I do not know a safe package set for that request yet.");
             Ok(true)
         }
         InstallPlanStatus::Unknown => Ok(false),
@@ -232,16 +246,6 @@ fn print_install_plan(plan: &InstallPlan) {
     for line in plan.summary_lines() {
         println!("{}", line);
     }
-}
-
-fn confirm_install() -> Result<bool> {
-    eprint!("Install these packages now? [y/N] ");
-    io::stderr().flush()?;
-
-    let mut input = String::new();
-    io::stdin().read_line(&mut input)?;
-
-    Ok(input.trim().eq_ignore_ascii_case("y"))
 }
 
 /// Ask questions about the system
@@ -327,7 +331,7 @@ impl FixCommand {
             verbose: self.verbose,
         };
 
-        ask.run()
+        ask.run_ai()
     }
 
     fn read_last_error(&self) -> Result<String> {
@@ -335,7 +339,8 @@ impl FixCommand {
         let error_file = std::path::Path::new(&home).join(".cx").join("last_error");
 
         if error_file.exists() {
-            let content = std::fs::read_to_string(&error_file)?;
+            // A command line can hold bytes that are not valid UTF-8
+            let content = String::from_utf8_lossy(&std::fs::read(&error_file)?).into_owned();
             // Clear the file after reading
             let _ = std::fs::write(&error_file, "");
             Ok(content.trim().to_string())
@@ -378,6 +383,37 @@ impl ExplainCommand {
             verbose: self.verbose,
         };
 
-        ask.run()
+        ask.run_ai()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn shell_integration_installs_once_and_removes_cleanly() {
+        let home = tempfile::tempdir().unwrap();
+        let rc = home.path().join(".bashrc");
+        std::fs::write(&rc, "alias ll='ls -l'\n").unwrap();
+
+        install_shell_integration(home.path()).unwrap();
+        install_shell_integration(home.path()).unwrap();
+        let installed = std::fs::read_to_string(&rc).unwrap();
+        assert_eq!(installed.matches(SHELL_INTEGRATION_MARKER).count(), 1);
+        assert!(!home.path().join(".zshrc").exists());
+
+        remove_shell_integration(home.path()).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(&rc).unwrap().trim_end(),
+            "alias ll='ls -l'"
+        );
+        assert!(!home.path().join(".cx/shell/bash_integration.sh").exists());
+    }
+
+    #[test]
+    fn shell_integration_without_a_startup_file_is_an_error() {
+        let home = tempfile::tempdir().unwrap();
+        assert!(install_shell_integration(home.path()).is_err());
     }
 }

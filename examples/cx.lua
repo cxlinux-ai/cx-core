@@ -242,8 +242,8 @@ config.selection_word_boundary = " \t\n{}[]()\"'`,;:"
 config.keys = {
     -- AI Integration
     { key = "Space", mods = "CTRL", action = cx.action.ShowLauncherArgs { flags = "COMMANDS" } },
-    { key = "f", mods = "CTRL|SHIFT", action = cx.action.SendString("cx fix-last-error\n") },
-    { key = "e", mods = "CTRL|SHIFT", action = cx.action.SendString("cx explain\n") },
+    { key = "f", mods = "CTRL|SHIFT", action = cx.action.SendString("cx fix\n") },
+    { key = "e", mods = "CTRL|SHIFT", action = cx.action.SendString("cx explain ") },
 
     -- Pane management
     { key = "d", mods = "CMD", action = cx.action.SplitHorizontal { domain = "CurrentPaneDomain" } },

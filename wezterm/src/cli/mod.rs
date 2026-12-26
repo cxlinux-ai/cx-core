@@ -25,6 +25,7 @@ mod zoom_pane;
 
 // CX Terminal: AI-powered commands
 pub mod ai;
+pub mod ai_http;
 pub mod ask;
 pub mod ask_context;
 pub mod ask_patterns;
@@ -229,15 +230,15 @@ Outputs the pane-id for the newly created pane on success"
     New(new::NewCommand),
 
     /// Save current workspace as a snapshot
-    #[command(name = "save")]
+    #[command(name = "save", hide = true)]
     Save(snapshot::SaveCommand),
 
     /// Restore a workspace from a snapshot
-    #[command(name = "restore")]
+    #[command(name = "restore", hide = true)]
     Restore(snapshot::RestoreCommand),
 
     /// List or manage snapshots
-    #[command(name = "snapshots")]
+    #[command(name = "snapshots", hide = true)]
     Snapshots(snapshot::SnapshotsCommand),
 
     // CX License: License management

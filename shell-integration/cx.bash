@@ -241,14 +241,9 @@ func main() {
     local name="${1:-my-db-project}"
     echo "🗄️  Setting up SQLite database project..."
 
-    if command -v cx &> /dev/null; then
-        cx new db "$name"
-        cd "$name" 2>/dev/null || true
-    else
-        mkdir -p "$name" && cd "$name"
-        touch data.db
+    mkdir -p "$name" && cd "$name" &&
+        touch data.db &&
         echo "SQLite database created at data.db"
-    fi
 }
 
 # List available quick blocks

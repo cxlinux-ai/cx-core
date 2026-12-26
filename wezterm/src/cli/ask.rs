@@ -6,14 +6,13 @@ You may not use this file except in compliance with the License.
 
 //! CX Terminal: AI-powered ask command
 //!
-//! Smart command detection that uses CX primitives (`cx new`, `cx save`, etc.)
+//! Smart command detection that uses CX primitives (`cx new`)
 //! before falling back to AI providers.
 //!
 //! State-changing suggestions default to a dry-run preview; use `--execute` (`-d`) to run.
-//! Read-only matches (e.g. `cx snapshots -l`) may execute immediately.
+//! Read-only matches (e.g. `cx new --list`) may execute immediately.
 //!
 //! Example: cx ask "create a python project" → preview `cx new python <name>`
-//! Example: cx ask "save my work" → preview `cx save <smart-name>`
 //! Example: cx ask "how do I install docker" → AI response with command (preview only)
 
 use anyhow::Result;
@@ -22,8 +21,8 @@ use std::env;
 use std::io::{self, Read, Write};
 use std::os::unix::net::UnixStream;
 use std::path::Path;
-use std::process::Command;
 
+use super::ai_http;
 use super::ask_context::ProjectContext;
 use super::ask_patterns::PatternMatcher;
 use super::ask_response::{commands_from_envelope, parse_ai_text};
@@ -93,11 +92,7 @@ const CX_USER_SOCKET_TEMPLATE: &str = "/run/user/{}/cx/daemon.sock";
 
 impl AskCommand {
     pub fn run(&self) -> Result<()> {
-        if self.auto_confirm && !self.execute {
-            eprintln!(
-                "Note: -y is ignored without --execute (-d). Commands stay in dry-run preview."
-            );
-        }
+        self.warn_if_yes_is_ignored();
 
         let query = self.query.join(" ");
 
@@ -109,7 +104,7 @@ impl AskCommand {
             log::debug!(target: "ask", "Query: \"{}\"", query);
         }
 
-        // Step 1: Try to match CX commands (new, save, restore, etc.)
+        // Step 1: Try to match CX commands (cx new)
         if let Some(response) = self.try_cx_command(&query)? {
             return self.handle_response(&response);
         }
@@ -119,10 +114,25 @@ impl AskCommand {
         self.handle_response(&response)
     }
 
+    /// Send the query to the AI without matching it to a CX command first. Used for
+    /// text that quotes other commands (`cx fix`, `cx explain`).
+    pub(crate) fn run_ai(&self) -> Result<()> {
+        self.warn_if_yes_is_ignored();
+        let response = self.query_ai(&self.query.join(" "))?;
+        self.handle_response(&response)
+    }
+
+    pub(crate) fn warn_if_yes_is_ignored(&self) {
+        if self.auto_confirm && !self.execute {
+            eprintln!(
+                "Note: -y is ignored without --execute (-d). Commands stay in dry-run preview."
+            );
+        }
+    }
+
     /// Try to match query against CX command patterns and execute
     fn try_cx_command(&self, query: &str) -> Result<Option<String>> {
         let matcher = PatternMatcher::new();
-        let context = ProjectContext::detect();
 
         if let Some(pattern_match) = matcher.match_query(query) {
             // Only use pattern match if confidence is reasonable
@@ -133,13 +143,12 @@ impl AskCommand {
                 if pattern_match.needs_name {
                     let name = matcher
                         .extract_name(query)
-                        .unwrap_or_else(|| context.smart_snapshot_name());
+                        .unwrap_or_else(|| default_project_name(&command));
                     command = command.replace("{name}", &name);
                 }
 
-                println!("{}", pattern_match.description);
-
                 if is_read_only_cx_cli(&command) {
+                    println!("{}", pattern_match.description);
                     self.run_command_with_audit(&command, None)?;
                     return Ok(Some("{}".to_string()));
                 }
@@ -156,7 +165,7 @@ impl AskCommand {
         Ok(None)
     }
 
-    fn handle_response(&self, response: &str) -> Result<()> {
+    pub(crate) fn handle_response(&self, response: &str) -> Result<()> {
         match self.format.as_str() {
             "json" => println!("{}", response),
             "commands" => self.print_commands_only(response),
@@ -199,16 +208,15 @@ impl AskCommand {
             return Ok(response);
         }
 
-        // Track if local model was attempted for better error hints
-        let mut local_attempted = false;
+        // CX Terminal: why each configured backend failed, so the user is told
+        let mut failures: Vec<String> = Vec::new();
 
         // Try local GGUF model (preferred for --local or when available)
         if self.local_only || is_local_model_available() {
-            local_attempted = true;
             match self.query_local(query) {
                 Ok(response) => return Ok(response),
                 Err(e) if self.local_only => return Err(e),
-                Err(_) => {} // Fall through to other providers
+                Err(e) => failures.push(format!("Local model: {}", e)),
             }
         }
 
@@ -216,9 +224,15 @@ impl AskCommand {
         if !self.local_only {
             if let Ok(api_key) = env::var("ANTHROPIC_API_KEY") {
                 if !api_key.is_empty() && api_key.starts_with("sk-") {
-                    if let Ok(response) = self.query_claude(&query, &api_key) {
-                        return Ok(response);
+                    match self.query_claude(query, &api_key) {
+                        Ok(response) => return Ok(response),
+                        Err(e) => failures.push(format!("Claude: {}", e)),
                     }
+                } else if !api_key.is_empty() {
+                    failures.push(
+                        "Claude: ANTHROPIC_API_KEY is ignored because it does not start with 'sk-'"
+                            .to_string(),
+                    );
                 }
             }
         }
@@ -226,24 +240,36 @@ impl AskCommand {
         // Try Ollama
         if let Ok(host) = env::var("OLLAMA_HOST") {
             if !host.is_empty() && host.starts_with("http") {
-                if let Ok(response) = self.query_ollama(&query, &host) {
-                    return Ok(response);
+                match self.query_ollama(query, &host) {
+                    Ok(response) => return Ok(response),
+                    Err(e) => failures.push(format!("Ollama: {}", e)),
                 }
+            } else if !host.is_empty() {
+                failures.push(
+                    "Ollama: OLLAMA_HOST is ignored because it does not start with 'http'"
+                        .to_string(),
+                );
             }
         }
 
-        // No AI available - return helpful message with download instructions
-        let hint = if !is_local_model_available() {
-            "Local model not found. Download it with: cx ai download\nOr set ANTHROPIC_API_KEY or OLLAMA_HOST for cloud AI."
-        } else if local_attempted {
-            "Local model failed. Set ANTHROPIC_API_KEY or OLLAMA_HOST for cloud AI."
+        // CX Terminal: a configured backend that failed is not "no backend"
+        let (status, message, hint) = if !failures.is_empty() {
+            (
+                "ai_error",
+                "The AI backend could not answer.",
+                failures.join("\n"),
+            )
         } else {
-            "Set ANTHROPIC_API_KEY or OLLAMA_HOST for AI features, or try specific commands like 'cx new python myapp'"
+            (
+                "no_ai",
+                "No AI backend available for this query.",
+                "Local model not found. Download it with: cx ai download\nOr set ANTHROPIC_API_KEY or OLLAMA_HOST for cloud AI.".to_string(),
+            )
         };
 
         let response = serde_json::json!({
-            "status": "no_ai",
-            "message": "No AI backend available for this query.",
+            "status": status,
+            "message": message,
             "query": query,
             "hint": hint
         });
@@ -460,86 +486,25 @@ impl AskCommand {
             context.cwd.display(),
             context.project_type
         );
-
-        let payload = serde_json::json!({
-            "model": "claude-sonnet-4-20250514",
-            "max_tokens": 1024,
-            "messages": [
-                {"role": "user", "content": format!("{}\n\nQuestion: {}", system_prompt, query)}
-            ]
-        });
-
-        let output = Command::new("curl")
-            .args([
-                "-s",
-                "-X",
-                "POST",
-                "https://api.anthropic.com/v1/messages",
-                "-H",
-                &format!("x-api-key: {}", api_key),
-                "-H",
-                "anthropic-version: 2023-06-01",
-                "-H",
-                "content-type: application/json",
-                "-d",
-                &payload.to_string(),
-            ])
-            .output()?;
-
-        if output.status.success() {
-            let response: serde_json::Value = serde_json::from_slice(&output.stdout)?;
-            if let Some(content) = response["content"][0]["text"].as_str() {
-                let result = serde_json::json!({
-                    "status": "success",
-                    "source": "claude",
-                    "response": content,
-                });
-                return Ok(serde_json::to_string_pretty(&result)?);
-            }
-        }
-
-        anyhow::bail!("Claude API request failed")
+        let text = ai_http::ask_claude(
+            ai_http::CLAUDE_API_BASE,
+            api_key,
+            &ai_http::claude_model(),
+            &system_prompt,
+            query,
+        )?;
+        ai_envelope("claude", &text)
     }
 
     fn query_ollama(&self, query: &str, host: &str) -> Result<String> {
         let model = env::var("OLLAMA_MODEL").unwrap_or_else(|_| "llama3".to_string());
         let context = ProjectContext::detect();
-
-        let payload = serde_json::json!({
-            "model": model,
-            "prompt": format!(
-                "You are CX Terminal assistant. Directory: {}. Answer concisely with commands.\n\nQuestion: {}",
-                context.cwd.display(), query
-            ),
-            "stream": false
-        });
-
-        let output = Command::new("curl")
-            .args([
-                "-s",
-                "-X",
-                "POST",
-                &format!("{}/api/generate", host),
-                "-H",
-                "content-type: application/json",
-                "-d",
-                &payload.to_string(),
-            ])
-            .output()?;
-
-        if output.status.success() {
-            let response: serde_json::Value = serde_json::from_slice(&output.stdout)?;
-            if let Some(text) = response["response"].as_str() {
-                let result = serde_json::json!({
-                    "status": "success",
-                    "source": "ollama",
-                    "response": text,
-                });
-                return Ok(serde_json::to_string_pretty(&result)?);
-            }
-        }
-
-        anyhow::bail!("Ollama request failed")
+        let prompt = format!(
+            "You are CX Terminal assistant. Directory: {}. Answer concisely with commands.\n\nQuestion: {}",
+            context.cwd.display(),
+            query
+        );
+        ai_envelope("ollama", &ai_http::ask_ollama(host, &model, &prompt)?)
     }
 
     fn print_formatted(&self, response: &str) {
@@ -773,6 +738,20 @@ impl AskCommand {
         }
         Ok(())
     }
+}
+
+/// `cx new python {name}` -> `my-python-app`
+fn default_project_name(command: &str) -> String {
+    let template = command.split_whitespace().nth(2).unwrap_or("cx");
+    format!("my-{}-app", template)
+}
+
+fn ai_envelope(source: &str, text: &str) -> Result<String> {
+    Ok(serde_json::to_string_pretty(&serde_json::json!({
+        "status": "success",
+        "source": source,
+        "response": text,
+    }))?)
 }
 
 #[cfg(test)]

@@ -178,6 +178,10 @@ enum SubCommand {
     #[command(name = "explain", about = "Explain a command or concept")]
     Explain(cli::shortcuts::ExplainCommand),
 
+    /// Create a new project from a template
+    #[command(name = "new", about = "Create a new project from a template")]
+    New(cli::new::NewCommand),
+
     /// Manage the CX daemon
     #[command(
         name = "daemon",
@@ -852,6 +856,7 @@ fn run() -> anyhow::Result<()> {
         SubCommand::What(cmd) => cmd.run(),
         SubCommand::Fix(cmd) => cmd.run(),
         SubCommand::Explain(cmd) => cmd.run(),
+        SubCommand::New(cmd) => cmd.run(),
         SubCommand::Daemon(cmd) => cmd.run(),
         SubCommand::AI(cmd) => cmd.run(),
         SubCommand::Activate(cmd) => run_async_command(cmd.run()),
@@ -882,22 +887,31 @@ fn run() -> anyhow::Result<()> {
     }
 }
 
+/// CX Terminal: locate the GUI next to the CLI. Packages install `cx-terminal-gui`;
+/// `wezterm-gui` is still accepted because older install steps used that name.
+fn gui_executable(dir: &std::path::Path) -> std::path::PathBuf {
+    let suffix = std::env::consts::EXE_SUFFIX;
+    let packaged = dir.join(format!("cx-terminal-gui{}", suffix));
+    let legacy = dir.join(format!("wezterm-gui{}", suffix));
+    if !packaged.exists() && legacy.exists() {
+        legacy
+    } else {
+        packaged
+    }
+}
+
 fn delegate_to_gui(saver: UmaskSaver) -> anyhow::Result<()> {
     use std::process::Command;
 
     // Restore the original umask
     drop(saver);
 
-    let exe_name = if cfg!(windows) {
-        "wezterm-gui.exe"
-    } else {
-        "wezterm-gui"
-    };
-
-    let exe = std::env::current_exe()?
-        .parent()
-        .ok_or_else(|| anyhow!("exe has no parent dir!?"))?
-        .join(exe_name);
+    let current_exe = std::env::current_exe()?;
+    let exe = gui_executable(
+        current_exe
+            .parent()
+            .ok_or_else(|| anyhow!("exe has no parent dir!?"))?,
+    );
 
     let mut cmd = Command::new(exe);
     if cfg!(windows) {
@@ -928,4 +942,39 @@ fn delegate_to_gui(saver: UmaskSaver) -> anyhow::Result<()> {
         std::process::exit(code);
     }
 }
-// trigger rebuild
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn gui_executable_prefers_the_packaged_name() {
+        let dir = tempfile::tempdir().unwrap();
+        let suffix = std::env::consts::EXE_SUFFIX;
+        let packaged = dir.path().join(format!("cx-terminal-gui{}", suffix));
+        let legacy = dir.path().join(format!("wezterm-gui{}", suffix));
+
+        // Neither present: the error should name the binary the packages ship.
+        assert_eq!(gui_executable(dir.path()), packaged);
+        std::fs::write(&legacy, b"").unwrap();
+        assert_eq!(gui_executable(dir.path()), legacy);
+        std::fs::write(&packaged, b"").unwrap();
+        assert_eq!(gui_executable(dir.path()), packaged);
+    }
+
+    /// Every `cx …` command that `cx ask` can suggest must be a real top-level
+    /// command, or running it loops back into `cx ask`.
+    #[test]
+    fn suggested_cx_commands_are_real_subcommands() {
+        for template in cli::ask_patterns::PatternMatcher::new().command_templates() {
+            let line = template.replace("{name}", "demo");
+            let opt = Opt::try_parse_from(line.split_whitespace())
+                .unwrap_or_else(|e| panic!("`{}` does not parse: {}", line, e));
+            assert!(
+                !matches!(opt.cmd, None | Some(SubCommand::NaturalLanguage(_))),
+                "`{}` falls through to natural language",
+                line
+            );
+        }
+    }
+}

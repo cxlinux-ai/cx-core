@@ -390,6 +390,7 @@ EOF
         install -Dm644 assets/shell-completion/bash pkg/debian/usr/share/bash-completion/completions/cx-terminal
         install -Dm644 assets/shell-completion/zsh pkg/debian/usr/share/zsh/functions/Completion/Unix/_cx-terminal
         install -Dm644 assets/shell-integration/* -t pkg/debian/etc/profile.d
+        install -Dm644 shell-integration/cx.* -t pkg/debian/usr/share/cx-terminal/shell-integration
 
         if [[ "$BUILD_REASON" == "Schedule" ]] ; then
           debname=cx-terminal-nightly.$distro$distver

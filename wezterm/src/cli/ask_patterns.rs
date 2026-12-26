@@ -133,13 +133,6 @@ impl PatternMatcher {
                     priority: 7,
                 },
                 Pattern {
-                    keywords: vec!["create", "express"],
-                    command_template: "cx new express {name}",
-                    description: "Create an Express.js backend",
-                    needs_name: true,
-                    priority: 9,
-                },
-                Pattern {
                     keywords: vec!["create", "docker"],
                     command_template: "cx new docker {name}",
                     description: "Create a Docker project",
@@ -181,77 +174,6 @@ impl PatternMatcher {
                     needs_name: true,
                     priority: 8,
                 },
-                Pattern {
-                    keywords: vec!["create", "database"],
-                    command_template: "cx new db {name}",
-                    description: "Create a database project",
-                    needs_name: true,
-                    priority: 8,
-                },
-                Pattern {
-                    keywords: vec!["sqlite", "project"],
-                    command_template: "cx new db {name}",
-                    description: "Create a SQLite project",
-                    needs_name: true,
-                    priority: 9,
-                },
-                // Snapshot patterns
-                Pattern {
-                    keywords: vec!["save", "work"],
-                    command_template: "cx save {name}",
-                    description: "Save workspace snapshot",
-                    needs_name: true,
-                    priority: 9,
-                },
-                Pattern {
-                    keywords: vec!["save", "project"],
-                    command_template: "cx save {name}",
-                    description: "Save project snapshot",
-                    needs_name: true,
-                    priority: 9,
-                },
-                Pattern {
-                    keywords: vec!["snapshot"],
-                    command_template: "cx save {name}",
-                    description: "Create a snapshot",
-                    needs_name: true,
-                    priority: 7,
-                },
-                Pattern {
-                    keywords: vec!["backup"],
-                    command_template: "cx save {name}",
-                    description: "Backup current directory",
-                    needs_name: true,
-                    priority: 7,
-                },
-                Pattern {
-                    keywords: vec!["list", "snapshots"],
-                    command_template: "cx snapshots -l",
-                    description: "List all snapshots",
-                    needs_name: false,
-                    priority: 10,
-                },
-                Pattern {
-                    keywords: vec!["show", "snapshots"],
-                    command_template: "cx snapshots -l",
-                    description: "Show all snapshots",
-                    needs_name: false,
-                    priority: 9,
-                },
-                Pattern {
-                    keywords: vec!["restore", "snapshot"],
-                    command_template: "cx restore {name}",
-                    description: "Restore a snapshot",
-                    needs_name: true,
-                    priority: 10,
-                },
-                Pattern {
-                    keywords: vec!["restore", "project"],
-                    command_template: "cx restore {name}",
-                    description: "Restore project from snapshot",
-                    needs_name: true,
-                    priority: 9,
-                },
                 // Template listing
                 Pattern {
                     keywords: vec!["list", "templates"],
@@ -276,6 +198,12 @@ impl PatternMatcher {
                 },
             ],
         }
+    }
+
+    /// Every command this matcher can suggest, `{name}` left in place.
+    #[cfg(test)]
+    pub fn command_templates(&self) -> Vec<&'static str> {
+        self.patterns.iter().map(|p| p.command_template).collect()
     }
 
     /// Match a query against known patterns
@@ -310,8 +238,13 @@ impl PatternMatcher {
         })
     }
 
-    /// Extract a potential project name from the query
+    /// Extract a potential project name from the query, reduced to characters that
+    /// are safe in a shell command and accepted by `cx new`.
     pub fn extract_name(&self, query: &str) -> Option<String> {
+        self.raw_name(query).and_then(|raw| safe_name(&raw))
+    }
+
+    fn raw_name(&self, query: &str) -> Option<String> {
         let words: Vec<&str> = query.split_whitespace().collect();
 
         // Look for patterns like "called X", "named X", or quoted strings
@@ -359,6 +292,28 @@ impl PatternMatcher {
             "start",
             "init",
             "initialize",
+            // What to build, not what to call it
+            "application",
+            "service",
+            "server",
+            "website",
+            "api",
+            "template",
+            "scaffold",
+            "python",
+            "react",
+            "next",
+            "nextjs",
+            "next.js",
+            "node",
+            "nodejs",
+            "node.js",
+            "fastapi",
+            "docker",
+            "container",
+            "go",
+            "golang",
+            "rust",
         ];
 
         for word in words.iter().rev() {
@@ -375,6 +330,27 @@ impl PatternMatcher {
         }
 
         None
+    }
+}
+
+/// The name ends up inside a command line the user may run, so anything the shell
+/// could interpret becomes `-`.
+fn safe_name(raw: &str) -> Option<String> {
+    let name: String = raw
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.') {
+                c
+            } else {
+                '-'
+            }
+        })
+        .collect();
+    let name = name.trim_matches(|c| c == '-' || c == '.');
+    if name.is_empty() {
+        None
+    } else {
+        Some(name.to_string())
     }
 }
 
@@ -404,12 +380,41 @@ mod tests {
         assert!(result.unwrap().command.contains("cx new react"));
     }
 
+    /// Snapshots are not implemented, so nothing may suggest them, and questions
+    /// that mention backups must reach the AI instead.
     #[test]
-    fn test_save_work() {
+    fn snapshot_requests_are_not_mapped_to_missing_commands() {
         let matcher = PatternMatcher::new();
-        let result = matcher.match_query("save my work");
-        assert!(result.is_some());
-        assert!(result.unwrap().command.contains("cx save"));
+        for query in ["save my work", "list snapshots", "backup my database"] {
+            assert!(matcher.match_query(query).is_none(), "{}", query);
+        }
+    }
+
+    #[test]
+    fn suggested_templates_exist() {
+        for command in PatternMatcher::new().command_templates() {
+            let template = command.split_whitespace().nth(2).unwrap();
+            assert!(
+                template == "--list" || crate::cli::new::template_exists(template),
+                "{}",
+                command
+            );
+        }
+    }
+
+    #[test]
+    fn extracted_names_cannot_carry_shell_syntax() {
+        let matcher = PatternMatcher::new();
+        assert_eq!(
+            matcher.extract_name("create a python project \"a; $(touch x)\""),
+            Some("a----touch-x".to_string())
+        );
+        assert_eq!(
+            matcher.extract_name("create a python project called `;`"),
+            None
+        );
+        // The template is not the project's name.
+        assert_eq!(matcher.extract_name("create a python project"), None);
     }
 
     #[test]
