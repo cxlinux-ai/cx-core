@@ -44,7 +44,6 @@ pub fn print_dry_run_preview(commands: &[&str]) {
         eprintln!("│  $ {}", c);
     }
     eprintln!("└────────────────────────────────────────────────────────");
-    eprintln!("To run: add --execute (-d) and confirm at the prompt, or use -d -y");
     eprintln!();
 }
 

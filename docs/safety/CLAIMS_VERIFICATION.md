@@ -22,6 +22,21 @@ Branch: `cursor/safety-dry-run-demo-4556` (draft PR). PR #772 (**EOF is not cons
 
 Open draft [#774](https://github.com/cxlinux-ai/cx-core/pull/774) covers Debian Bookworm install + license activation. This branch stacks on **current `main`** and does not conflict with #774’s packaging docs; merge order: either PR first, then rebase.
 
+## Sandbox on Ubuntu 24.04 and later
+
+Ubuntu restricts the user namespaces bubblewrap needs. When `bwrap` is installed but blocked,
+`cx ask -d` and `cx undo -d` stop with an error and run nothing. Ubuntu ships an AppArmor
+profile that allows bubblewrap; to turn it on:
+
+```bash
+sudo apt install apparmor-profiles
+sudo cp /usr/share/apparmor/extra-profiles/bwrap-userns-restrict /etc/apparmor.d/
+sudo apparmor_parser -r /etc/apparmor.d/bwrap-userns-restrict
+```
+
+These steps have not been tested on a stock Ubuntu desktop as part of this repository's checks.
+When neither `firejail` nor `bwrap` is installed, commands run on the host after a warning.
+
 ## Run the demo
 
 ```bash

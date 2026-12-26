@@ -608,6 +608,11 @@ impl AskCommand {
         let auto = effective_auto_confirm(self.execute, self.auto_confirm);
         let gate = execution_gate(self.execute, auto);
         if gate == ExecutionGate::PreviewOnly {
+            // Flags after the request are read as part of it, so say where they go.
+            eprintln!(
+                "To run it, put -d before your request (cx ask -d …, cx install -d …) and \
+                 confirm. -d -y skips the question."
+            );
             append_audit(
                 "dry_run_preview",
                 Some(&commands.join(" && ")),
