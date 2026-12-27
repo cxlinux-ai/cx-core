@@ -190,15 +190,25 @@ fn remove_shell_integration(home: &Path) -> Result<()> {
         let rc_path = home.join(rc_name);
         if rc_path.exists() {
             let content = std::fs::read_to_string(&rc_path)?;
-            if content.contains(&script_ref) {
-                let kept: String = content
-                    .split_inclusive('\n')
-                    .filter(|line| {
-                        !line.contains(&script_ref) && line.trim() != SHELL_INTEGRATION_MARKER
-                    })
-                    .collect();
-                std::fs::write(&rc_path, kept)?;
+            // Only the lines `cx setup shell` writes, now or in earlier versions.
+            let ours = [
+                SHELL_INTEGRATION_MARKER.to_string(),
+                format!("[ ! -f {0} ] || source {0}", script_ref),
+                format!("source {}", script_ref),
+            ];
+            let kept: String = content
+                .split_inclusive('\n')
+                .filter(|line| !ours.iter().any(|our| our == line.trim()))
+                .collect();
+            if kept != content {
+                std::fs::write(&rc_path, &kept)?;
                 println!("  Removed integration from {}", rc_name);
+            }
+            if kept.contains(&script_ref) {
+                println!(
+                    "  {} still mentions {} in lines cx did not write; remove them by hand",
+                    rc_name, script_ref
+                );
             }
         }
         let script_path = home.join(".cx").join("shell").join(script_name);
@@ -409,6 +419,20 @@ mod tests {
             "alias ll='ls -l'"
         );
         assert!(!home.path().join(".cx/shell/bash_integration.sh").exists());
+    }
+
+    #[test]
+    fn removal_leaves_lines_it_did_not_write() {
+        let home = tempfile::tempdir().unwrap();
+        let rc = home.path().join(".bashrc");
+        let custom = "if [ -f ~/.cx/shell/bash_integration.sh ]; then\n  . ~/.cx/shell/bash_integration.sh\nfi\n";
+        std::fs::write(
+            &rc,
+            format!("{}source ~/.cx/shell/bash_integration.sh\n", custom),
+        )
+        .unwrap();
+        remove_shell_integration(home.path()).unwrap();
+        assert_eq!(std::fs::read_to_string(&rc).unwrap(), custom);
     }
 
     #[test]

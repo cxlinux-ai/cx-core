@@ -11,6 +11,8 @@
 #   cx fix "permission denied on /var/www"
 #
 # Commands your shell keeps out of history (HISTCONTROL=ignorespace) are skipped.
+# So is an immediate repeat of the same command under HISTCONTROL=ignoredups: bash
+# gives both the same history entry, and the two cases cannot be told apart.
 
 # Only run in interactive shells
 if [[ $- != *i* ]]; then

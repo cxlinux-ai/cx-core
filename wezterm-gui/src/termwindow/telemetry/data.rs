@@ -254,16 +254,20 @@ impl TelemetryData {
 
     /// `git`, run in the pane's directory rather than the terminal's own
     fn git(&self, args: &[&str]) -> std::io::Result<std::process::Output> {
-        let mut command = Command::new("git");
-        command.args(args);
-        if let Some(cwd) = &self.cwd {
-            command.current_dir(cwd);
-        }
-        command.output()
+        let cwd = self.cwd.as_ref().ok_or(std::io::ErrorKind::NotFound)?;
+        Command::new("git").args(args).current_dir(cwd).output()
     }
 
-    /// Refresh Git status for current directory
+    /// Refresh Git status for the pane's directory
     fn refresh_git_status(&mut self) {
+        // A remote pane, or one that has not reported a directory: the terminal's own
+        // directory would describe an unrelated repository.
+        if self.cwd.is_none() {
+            self.git_branch = None;
+            self.git_status = GitStatus::Unknown;
+            return;
+        }
+
         // Get current git branch
         if let Ok(output) = self.git(&["branch", "--show-current"]) {
             if output.status.success() {
@@ -349,6 +353,7 @@ impl TelemetryData {
             (Some(branch), GitStatus::Staged) => format!(" {} +{}", branch, self.git_changes),
             (Some(branch), GitStatus::Mixed) => format!(" {} ±{}", branch, self.git_changes),
             (Some(branch), _) => format!(" {}", branch),
+            (None, GitStatus::Unknown) => "unknown".to_string(),
             (None, _) => "Not a git repo".to_string(),
         }
     }
@@ -394,6 +399,10 @@ mod tests {
         };
         data.refresh_git_status();
         assert_eq!(data.git_status, GitStatus::NotRepo);
+
+        let mut elsewhere = TelemetryData::default();
+        elsewhere.refresh_git_status();
+        assert_eq!(elsewhere.git_status, GitStatus::Unknown);
 
         assert!(data
             .git(&["init", "-q", "-b", "demo"])
