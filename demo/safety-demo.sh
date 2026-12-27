@@ -55,7 +55,9 @@ resolve_cx() {
   echo "$ROOT/target/release/cx-terminal"
 }
 
-CX="$(resolve_cx)"
+CX="$(realpath "$(resolve_cx | tail -n 1)")"
+# The sandbox only lets commands write to the folder they run in.
+cd "$HOME"
 
 echo ""
 echo "--- 1) Natural language request (default: dry-run only) ---"
