@@ -28,7 +28,8 @@ __cx_record_failure() {
         command=${command#"${command%%[!* ]*}"}
         # Skip the first prompt, an empty Enter and unrecorded commands, where
         # the newest history entry is not the command that just ran. Skip Ctrl+C.
-        if [[ -n ${__cx_history_number-} && $number != "$__cx_history_number" ]] &&
+        # The text is compared too: with erasedups a new command can reuse a number.
+        if [[ -n ${__cx_history_number-} && "$number $command" != "$__cx_history_number" ]] &&
             ((exit_code != 0 && exit_code != 130)) &&
             [[ ! $command =~ ^(cx|cx-terminal)[[:space:]]+fix ]]; then
             (
@@ -37,7 +38,7 @@ __cx_record_failure() {
                     printf 'Command: %s\nExit Code: %s\n' "$command" "$exit_code" >"$HOME/.cx/last_error"
             ) 2>/dev/null
         fi
-        __cx_history_number=$number
+        __cx_history_number="$number $command"
     else
         # History is still empty, so the next entry will be a new command.
         __cx_history_number=0

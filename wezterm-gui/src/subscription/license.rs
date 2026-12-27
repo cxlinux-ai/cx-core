@@ -588,6 +588,12 @@ impl LicenseValidator {
             .map_err(|e| LicenseError::InvalidFormat(e.to_string()))?;
         reply.apply_to(license)?;
 
+        // CX Terminal: `cx activate` may have stored another license while this
+        // request was in flight. The newer activation wins.
+        if matches!(self.load_license(), Ok(stored) if stored.key != license.key) {
+            return Ok(());
+        }
+
         // Save updated license
         self.save_license(license)?;
 

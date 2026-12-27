@@ -114,19 +114,17 @@ fn hosted_consent(needed: bool, interactive: bool, answer: Option<&str>) -> Resu
 }
 
 /// True when an `OLLAMA_HOST` URL points at this machine.
+///
+/// Parsed the way the HTTP client parses it, so the host checked here is the host
+/// the request connects to. Anything that does not parse is not local.
 fn is_this_machine(url: &str) -> bool {
-    let host = url.split("://").nth(1).unwrap_or(url);
-    let host = host.split('/').next().unwrap_or(host);
-    let host = host.rsplit('@').next().unwrap_or(host);
-    let host = if host.starts_with('[') {
-        host.split(']')
-            .next()
-            .unwrap_or(host)
-            .trim_start_matches('[')
-    } else {
-        host.split(':').next().unwrap_or(host)
-    };
-    matches!(host, "localhost" | "127.0.0.1" | "::1" | "0.0.0.0")
+    match reqwest::Url::parse(url) {
+        Ok(url) => matches!(
+            url.host_str(),
+            Some("localhost" | "127.0.0.1" | "[::1]" | "0.0.0.0")
+        ),
+        Err(_) => false,
+    }
 }
 
 const CX_DAEMON_SOCKET: &str = "/var/run/cx/daemon.sock";
@@ -849,6 +847,21 @@ mod tests {
         assert!(super::is_this_machine("http://[::1]:11434"));
         assert!(!super::is_this_machine("https://ollama.example.com"));
         assert!(!super::is_this_machine("http://192.168.1.20:11434"));
+        // Forms where a naive split sees `localhost` but the client connects elsewhere.
+        assert!(!super::is_this_machine(
+            "http://remote.example:11434\\@localhost"
+        ));
+        assert!(!super::is_this_machine(
+            "http://remote.example:11434?@localhost"
+        ));
+        assert!(!super::is_this_machine(
+            "http://remote.example:11434#@localhost"
+        ));
+        assert!(!super::is_this_machine(
+            "http://localhost@remote.example:11434"
+        ));
+        assert!(super::is_this_machine("http://user:secret@localhost:11434"));
+        assert!(!super::is_this_machine("localhost:11434"));
     }
 
     use super::AskCommand;

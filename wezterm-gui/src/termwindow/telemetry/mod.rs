@@ -12,11 +12,13 @@ pub use panel::TelemetryPanel;
 pub fn local_path(url: &url::Url) -> Option<std::path::PathBuf> {
     let mut url = url.clone();
     let this_host = gethostname::gethostname();
-    if url
-        .host_str()
-        .is_some_and(|host| this_host.to_string_lossy().eq_ignore_ascii_case(host))
-    {
-        url.set_host(Some("localhost")).ok()?;
+    if let Some(host) = url.host_str() {
+        if this_host.to_string_lossy().eq_ignore_ascii_case(host) {
+            url.set_host(Some("localhost")).ok()?;
+        } else if !host.eq_ignore_ascii_case("localhost") {
+            // On Windows `to_file_path` would turn another host into a network path.
+            return None;
+        }
     }
     url.to_file_path().ok()
 }

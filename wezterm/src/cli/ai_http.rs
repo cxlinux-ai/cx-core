@@ -130,6 +130,8 @@ fn post_json(
         let client = reqwest::Client::builder()
             .connect_timeout(CONNECT_TIMEOUT)
             .timeout(REQUEST_TIMEOUT)
+            // The question goes only to the host the user configured or agreed to.
+            .redirect(reqwest::redirect::Policy::none())
             .build()?;
         // `without_url`: a configured host may carry credentials.
         let response = prepare(client.post(url).json(body))

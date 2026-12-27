@@ -164,9 +164,15 @@ fn try_online_validation() -> Result<(), LicenseError> {
         .enable_all()
         .build()
         .map_err(|e| LicenseError::NetworkError(e.to_string()))?;
-    rt.block_on(LicenseValidator::new().validate_online(&mut license))?;
+    let validator = LicenseValidator::new();
+    rt.block_on(validator.validate_online(&mut license))?;
 
-    get_subscription_manager().write().update_license(license)
+    // A license activated while the request was in flight replaces this one.
+    let current = match validator.load_license() {
+        Ok(stored) if stored.key != license.key => stored,
+        _ => license,
+    };
+    get_subscription_manager().write().update_license(current)
 }
 
 #[cfg(test)]

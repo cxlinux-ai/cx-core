@@ -200,7 +200,8 @@ fn remove_shell_integration(home: &Path) -> Result<()> {
             ];
             let kept: String = content
                 .split_inclusive('\n')
-                .filter(|line| !ours.iter().any(|our| our == line.trim()))
+                // Unindented only: an indented copy sits inside a block the user wrote.
+                .filter(|line| !ours.iter().any(|our| our == line.trim_end()))
                 .collect();
             if kept != content {
                 std::fs::write(&rc_path, &kept)?;
@@ -436,6 +437,11 @@ mod tests {
             format!("{}source ~/.cx/shell/bash_integration.sh\n", custom),
         )
         .unwrap();
+        remove_shell_integration(home.path()).unwrap();
+        assert_eq!(std::fs::read_to_string(&rc).unwrap(), custom);
+
+        let custom = "if [ -f ~/.cx/shell/bash_integration.sh ]; then\n  source ~/.cx/shell/bash_integration.sh\nfi\n";
+        std::fs::write(&rc, custom).unwrap();
         remove_shell_integration(home.path()).unwrap();
         assert_eq!(std::fs::read_to_string(&rc).unwrap(), custom);
     }
