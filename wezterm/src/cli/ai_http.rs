@@ -139,6 +139,13 @@ fn post_json(
             .await
             .map_err(|e| describe(e.without_url()))?;
         let status = response.status().as_u16();
+        if (300..400).contains(&status) {
+            // Not followed, and its body is not an answer.
+            bail!(
+                "HTTP {}: the server answered with a redirect, which cx does not follow",
+                status
+            );
+        }
         let text = response
             .text()
             .await
@@ -223,6 +230,18 @@ mod tests {
         assert_eq!(body["messages"][0]["content"], "disk?");
         // Current models reject sampling parameters.
         assert!(body.get("temperature").is_none());
+    }
+
+    #[test]
+    fn a_redirect_is_an_error_not_an_answer() {
+        let (base, server) = serve_once("307 Temporary Redirect", r#"{"response":"hi"}"#);
+        let error = ask_ollama(&base, "m", "q").unwrap_err().to_string();
+        assert!(
+            error.contains("HTTP 307") && error.contains("redirect"),
+            "{}",
+            error
+        );
+        server.join().unwrap();
     }
 
     #[test]

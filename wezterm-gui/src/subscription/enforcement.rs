@@ -165,19 +165,66 @@ fn try_online_validation() -> Result<(), LicenseError> {
         .build()
         .map_err(|e| LicenseError::NetworkError(e.to_string()))?;
     let validator = LicenseValidator::new();
-    rt.block_on(validator.validate_online(&mut license))?;
+    let result = rt.block_on(validator.validate_online(&mut license));
 
-    // A license activated while the request was in flight replaces this one.
-    let current = match validator.load_license() {
-        Ok(stored) if stored.key != license.key => stored,
-        _ => license,
-    };
+    let stored = validator.load_license().ok();
+    let current = license_to_apply(license, result, stored)?;
     get_subscription_manager().write().update_license(current)
+}
+
+/// A license activated while the request was in flight replaces the one that
+/// was checked, whether that check passed or failed.
+fn license_to_apply(
+    checked: License,
+    result: Result<(), LicenseError>,
+    stored: Option<License>,
+) -> Result<License, LicenseError> {
+    match stored {
+        Some(stored) if stored.key != checked.key => Ok(stored),
+        _ => result.map(|()| checked),
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_license_activated_during_the_check_replaces_the_checked_one() {
+        let license = |key: &str| License {
+            id: key.into(),
+            email: String::new(),
+            name: None,
+            tier: SubscriptionTier::Pro,
+            key: key.into(),
+            issued_at: chrono::Utc::now(),
+            expires_at: chrono::Utc::now() + chrono::Duration::days(30),
+            hardware_fingerprint: None,
+            last_validated: None,
+            stripe_customer_id: None,
+            stripe_subscription_id: None,
+            organization_id: None,
+            organization_name: None,
+            metadata: Default::default(),
+        };
+        let applied = |result, stored: Option<&str>| {
+            license_to_apply(license("old"), result, stored.map(license)).map(|l| l.key)
+        };
+        // The old key was rejected, but a new one was activated meanwhile.
+        assert_eq!(
+            applied(Err(LicenseError::Revoked), Some("new")).unwrap(),
+            "new"
+        );
+        assert_eq!(applied(Ok(()), Some("new")).unwrap(), "new");
+        assert_eq!(applied(Ok(()), Some("old")).unwrap(), "old");
+        assert_eq!(applied(Ok(()), None).unwrap(), "old");
+        // Nothing replaced it: the failure stands.
+        assert!(matches!(
+            applied(Err(LicenseError::Revoked), Some("old")),
+            Err(LicenseError::Revoked)
+        ));
+        assert!(applied(Err(LicenseError::Revoked), None).is_err());
+    }
 
     #[test]
     fn a_rejected_license_is_not_blamed_on_the_network() {
