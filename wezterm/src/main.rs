@@ -874,6 +874,7 @@ fn run() -> anyhow::Result<()> {
             if query.is_empty() {
                 anyhow::bail!("No query provided. Usage: cx \"your question here\" or cx ask \"your question\"");
             }
+            reject_mistyped_command(&query)?;
             let ask = cli::ask::AskCommand {
                 query,
                 execute: false,
@@ -943,8 +944,38 @@ fn delegate_to_gui(saver: UmaskSaver) -> anyhow::Result<()> {
     }
 }
 
+/// CX Terminal: words that fall through to `cx ask` can reach a paid AI service.
+/// A single word is far more likely a mistyped command than a question, and the
+/// snapshot commands are not in this release, so neither is sent anywhere.
+fn reject_mistyped_command(query: &[String]) -> anyhow::Result<()> {
+    let first = query[0].trim();
+    if matches!(first, "save" | "restore" | "snapshots") {
+        anyhow::bail!(
+            "workspace snapshots are not available in this release; `cx {}` did nothing",
+            first
+        );
+    }
+    if query.len() == 1 && !first.contains(char::is_whitespace) {
+        anyhow::bail!(
+            "`{0}` is not a cx command. See `cx --help`, or ask in words: cx ask \"how do I {0}\"",
+            first
+        );
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn mistyped_commands_are_not_sent_to_the_ai() {
+        let q = |words: &[&str]| words.iter().map(|w| w.to_string()).collect::<Vec<_>>();
+        assert!(super::reject_mistyped_command(&q(&["statsu"])).is_err());
+        assert!(super::reject_mistyped_command(&q(&["save", "mywork"])).is_err());
+        assert!(super::reject_mistyped_command(&q(&["restore"])).is_err());
+        assert!(super::reject_mistyped_command(&q(&["analyze logs"])).is_ok());
+        assert!(super::reject_mistyped_command(&q(&["show", "disk", "usage"])).is_ok());
+    }
+
     use super::*;
 
     #[test]

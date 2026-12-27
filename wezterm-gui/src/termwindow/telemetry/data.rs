@@ -404,8 +404,10 @@ mod tests {
         elsewhere.refresh_git_status();
         assert_eq!(elsewhere.git_status, GitStatus::Unknown);
 
+        // CX Terminal: `git init -b` needs git 2.28; Ubuntu 20.04 ships 2.25.
+        assert!(data.git(&["init", "-q"]).unwrap().status.success());
         assert!(data
-            .git(&["init", "-q", "-b", "demo"])
+            .git(&["symbolic-ref", "HEAD", "refs/heads/demo"])
             .unwrap()
             .status
             .success());

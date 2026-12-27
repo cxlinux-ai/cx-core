@@ -263,7 +263,7 @@ impl SubscriptionManager {
 /// validation grants its tier; anything else is the free Core tier.
 fn entitled_tier(license: Option<&License>, validator: &LicenseValidator) -> SubscriptionTier {
     match license {
-        Some(license) if validator.is_valid(license) => license.tier.clone(),
+        Some(license) if validator.is_valid(license) => license.tier,
         _ => SubscriptionTier::Core,
     }
 }

@@ -3,7 +3,7 @@
 //! The free Core tier needs no license. A license that is present must be valid.
 
 use super::{get_subscription_manager, License, LicenseError, LicenseValidator, SubscriptionTier};
-use anyhow::{anyhow, Result};
+use anyhow::Result;
 
 /// Result of license check
 #[derive(Debug)]
@@ -52,59 +52,53 @@ pub fn check_license_on_startup() -> LicenseCheckResult {
     }
 }
 
-/// Apply the license found at startup. Never blocks: the terminal itself is free.
+/// Apply the license found at startup. Never blocks or waits: the terminal itself is free.
 ///
 /// CX Terminal: a license that is missing, expired, invalid or cannot be validated
 /// leaves the terminal on the free Core tier, with paid features locked, and says why.
 pub fn enforce_license() -> Result<()> {
-    let problem = match check_license_on_startup() {
+    // CX Terminal: a license file that cannot be read is not the same as no license.
+    if let Err(err) = LicenseValidator::new().load_license() {
+        if !matches!(err, LicenseError::NotFound) {
+            log::error!("License file unreadable: {}", err);
+            report_free_tier(
+                "Your license file could not be read. Run `cx activate <your-license-key>` \
+                 again, or contact support@cxlinux.com",
+            );
+            return Ok(());
+        }
+    }
+
+    match check_license_on_startup() {
         LicenseCheckResult::Valid(_license) => {
             log::info!("License valid, proceeding with startup");
-            return Ok(());
         }
         LicenseCheckResult::Unlicensed => {
             log::info!("No license found, starting on the free Core tier");
-            return Ok(());
         }
-        // The stored date is from activation or the last check, so a renewed
-        // subscription looks expired until the server is asked.
-        LicenseCheckResult::Expired => match try_online_validation() {
-            Ok(()) => {
-                log::info!("License renewed, proceeding with startup");
-                return Ok(());
-            }
-            Err(e) => {
-                log::warn!("License expired: {}", e);
-                "Your license has expired. Renew at https://cxlinux.com/pricing".to_string()
-            }
-        },
         LicenseCheckResult::Invalid(reason) => {
             log::error!("License invalid: {}", reason);
-            format!(
+            report_free_tier(&format!(
                 "Your license is not valid ({}). Run `cx activate <your-license-key>` or \
                  contact support@cxlinux.com",
                 reason
-            )
+            ));
         }
-        LicenseCheckResult::NeedsOnlineValidation => match try_online_validation() {
-            Ok(()) => {
-                log::info!("Online validation successful");
-                return Ok(());
-            }
-            Err(e) => {
-                log::error!("Online validation failed: {}", e);
-                "Your license could not be validated. Check your internet connection, or run \
-                 `cx activate <your-license-key>` again"
-                    .to_string()
-            }
-        },
-    };
+        // The stored date is from activation or the last check, so a renewed
+        // subscription looks expired until the server is asked. The server is asked
+        // from another thread: a slow or silent server must not delay the window.
+        LicenseCheckResult::Expired => validate_in_background(true),
+        LicenseCheckResult::NeedsOnlineValidation => validate_in_background(false),
+    }
+    Ok(())
+}
 
+/// Lock paid features and tell the user why, on stderr and as a notification.
+fn report_free_tier(problem: &str) {
     get_subscription_manager().write().use_free_tier();
-    let notice = free_tier_notice(&problem);
+    let notice = free_tier_notice(problem);
     wezterm_toast_notification::persistent_toast_notification("CX Terminal", &notice);
     eprintln!("CX Terminal: {}", notice);
-    Ok(())
 }
 
 fn free_tier_notice(problem: &str) -> String {
@@ -114,31 +108,86 @@ fn free_tier_notice(problem: &str) -> String {
     )
 }
 
-/// Try to validate license online
-fn try_online_validation() -> Result<()> {
-    let manager = get_subscription_manager();
-    let mut manager = manager.write();
-
-    // Get mutable license
-    if let Some(license) = manager.license().cloned() {
-        let validator = LicenseValidator::new();
-        let mut license = license;
-
-        // Use tokio runtime for async validation
-        let rt = tokio::runtime::Runtime::new()?;
-        rt.block_on(async { validator.validate_online(&mut license).await })
-            .map_err(|e| anyhow!("Online validation failed: {}", e))?;
-
-        // Update the license in manager
-        manager.update_license(license)?;
+/// What to tell the user when the license server did not confirm the license.
+fn validation_problem(err: &LicenseError, was_expired: bool) -> String {
+    match err {
+        LicenseError::Revoked => {
+            "Your license has been revoked. Contact support@cxlinux.com".to_string()
+        }
+        LicenseError::InvalidKey(reason) => format!(
+            "The license server did not accept your license ({}). Run \
+             `cx activate <your-license-key>` again, or contact support@cxlinux.com",
+            reason
+        ),
+        LicenseError::Expired => {
+            "Your license has expired. Renew at https://cxlinux.com/pricing".to_string()
+        }
+        _ if was_expired => "Your license has expired and the license server could not be \
+                             reached to check for a renewal. Renew at https://cxlinux.com/pricing"
+            .to_string(),
+        _ => "Your license could not be validated because the license server could not be \
+              reached. Check your internet connection"
+            .to_string(),
     }
+}
 
-    Ok(())
+/// Ask the license server about the stored license without holding up startup.
+fn validate_in_background(was_expired: bool) {
+    let spawned = std::thread::Builder::new()
+        .name("cx-license-check".into())
+        .spawn(move || match try_online_validation() {
+            Ok(()) => log::info!("License validated online"),
+            Err(err) => {
+                log::warn!("Online license validation failed: {}", err);
+                report_free_tier(&validation_problem(&err, was_expired));
+            }
+        });
+    if let Err(err) = spawned {
+        log::error!("Could not start the license check: {}", err);
+        report_free_tier(&validation_problem(
+            &LicenseError::ServerUnreachable,
+            was_expired,
+        ));
+    }
+}
+
+/// Validate the stored license online and apply the result.
+///
+/// The manager is locked only to read the license and to store the answer, never
+/// while waiting for the server.
+fn try_online_validation() -> Result<(), LicenseError> {
+    let Some(mut license) = get_subscription_manager().read().license().cloned() else {
+        return Ok(());
+    };
+
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map_err(|e| LicenseError::NetworkError(e.to_string()))?;
+    rt.block_on(LicenseValidator::new().validate_online(&mut license))?;
+
+    get_subscription_manager().write().update_license(license)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_rejected_license_is_not_blamed_on_the_network() {
+        let revoked = validation_problem(&LicenseError::Revoked, false);
+        assert!(revoked.contains("revoked") && !revoked.contains("internet"));
+        let rejected = validation_problem(
+            &LicenseError::InvalidKey("not activated on this device".into()),
+            false,
+        );
+        assert!(rejected.contains("not activated on this device"));
+        assert!(rejected.contains("cx activate") && !rejected.contains("internet"));
+        let offline = validation_problem(&LicenseError::NetworkError("timed out".into()), false);
+        assert!(offline.contains("internet"));
+        let expired = validation_problem(&LicenseError::NetworkError("timed out".into()), true);
+        assert!(expired.contains("expired") && expired.contains("pricing"));
+    }
 
     #[test]
     fn notice_says_what_still_works() {

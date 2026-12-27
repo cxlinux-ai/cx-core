@@ -226,7 +226,12 @@ fn run_bubblewrap_in(command: &str, cwd: Option<&Path>) -> Result<ExitStatus> {
         );
     }
 
-    eprintln!("(sandbox: bubblewrap — this folder writable, home read-only, no network)");
+    // Started in the home folder itself, the home folder is the writable folder.
+    if dirs::home_dir().as_deref() == Some(working_dir.as_path()) {
+        eprintln!("(sandbox: bubblewrap — this folder, your home folder, is writable; no network)");
+    } else {
+        eprintln!("(sandbox: bubblewrap — this folder writable, home read-only, no network)");
+    }
 
     let mut cmd = Command::new("bwrap");
     cmd.args(bubblewrap_mounts(
