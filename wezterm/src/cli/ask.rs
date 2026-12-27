@@ -85,6 +85,48 @@ pub struct AskCommand {
     /// Verbose output
     #[arg(long = "verbose", short = 'v')]
     pub verbose: bool,
+
+    /// CX Terminal: set when the words were not typed after `cx ask`. Nothing is
+    /// then sent to a hosted AI service until the user says yes.
+    #[arg(skip)]
+    pub confirm_hosted: bool,
+}
+
+/// Decide whether a request may go to a hosted AI service.
+///
+/// `answer` is the reply to the question, `None` when there was nobody to ask.
+fn hosted_consent(needed: bool, interactive: bool, answer: Option<&str>) -> Result<(), String> {
+    if !needed {
+        return Ok(());
+    }
+    if !interactive {
+        return Err(
+            "Nothing was sent: this is not a cx command, and there is no terminal to ask \
+             whether to send it to a hosted AI service. Use `cx ask \"...\"` to send it."
+                .to_string(),
+        );
+    }
+    if super::execution_safety::confirmed_default_no(answer) {
+        Ok(())
+    } else {
+        Err("Nothing was sent. See `cx --help` for commands, or use `cx ask \"...\"`.".to_string())
+    }
+}
+
+/// True when an `OLLAMA_HOST` URL points at this machine.
+fn is_this_machine(url: &str) -> bool {
+    let host = url.split("://").nth(1).unwrap_or(url);
+    let host = host.split('/').next().unwrap_or(host);
+    let host = host.rsplit('@').next().unwrap_or(host);
+    let host = if host.starts_with('[') {
+        host.split(']')
+            .next()
+            .unwrap_or(host)
+            .trim_start_matches('[')
+    } else {
+        host.split(':').next().unwrap_or(host)
+    };
+    matches!(host, "localhost" | "127.0.0.1" | "::1" | "0.0.0.0")
 }
 
 const CX_DAEMON_SOCKET: &str = "/var/run/cx/daemon.sock";
@@ -195,6 +237,27 @@ impl AskCommand {
         self.handle_response(&response)
     }
 
+    /// CX Terminal: words that were not typed after `cx ask` need a yes before they
+    /// leave this machine. Without a terminal to ask in, nothing is sent.
+    fn ask_before_hosted(&self, service: &str, query: &str) -> Result<()> {
+        use std::io::{IsTerminal, Write};
+        if !self.confirm_hosted {
+            return Ok(());
+        }
+        let interactive = std::io::stdin().is_terminal() && std::io::stderr().is_terminal();
+        let answer = if interactive {
+            eprint!(
+                "`{}` is not a cx command. Send it as a question to {}? [y/N] ",
+                query, service
+            );
+            std::io::stderr().flush().ok();
+            super::execution_safety::read_confirmation_line()?
+        } else {
+            None
+        };
+        hosted_consent(true, interactive, answer.as_deref()).map_err(|e| anyhow::anyhow!(e))
+    }
+
     fn query_ai(&self, query: &str) -> Result<String> {
         // Offline/demo mock (labeled; no network)
         if let Ok(mock) = env::var("CX_ASK_MOCK_RESPONSE") {
@@ -224,6 +287,7 @@ impl AskCommand {
         if !self.local_only {
             if let Ok(api_key) = env::var("ANTHROPIC_API_KEY") {
                 if !api_key.is_empty() && api_key.starts_with("sk-") {
+                    self.ask_before_hosted("Claude, billed to your ANTHROPIC_API_KEY", query)?;
                     match self.query_claude(query, &api_key) {
                         Ok(response) => return Ok(response),
                         Err(e) => failures.push(format!("Claude: {}", e)),
@@ -240,6 +304,9 @@ impl AskCommand {
         // Try Ollama
         if let Ok(host) = env::var("OLLAMA_HOST") {
             if !host.is_empty() && host.starts_with("http") {
+                if !is_this_machine(&host) {
+                    self.ask_before_hosted("the Ollama server in OLLAMA_HOST", query)?;
+                }
                 match self.query_ollama(query, &host) {
                     Ok(response) => return Ok(response),
                     Err(e) => failures.push(format!("Ollama: {}", e)),
@@ -761,6 +828,29 @@ fn ai_envelope(source: &str, text: &str) -> Result<String> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn unrecognized_words_need_a_yes_before_a_hosted_request() {
+        // `cx ask "..."` is explicit: no question.
+        assert!(super::hosted_consent(false, false, None).is_ok());
+        // Not after `cx ask`: only an explicit yes sends it.
+        assert!(super::hosted_consent(true, true, Some("y\n")).is_ok());
+        assert!(super::hosted_consent(true, true, Some("\n")).is_err());
+        assert!(super::hosted_consent(true, true, Some("n\n")).is_err());
+        assert!(super::hosted_consent(true, true, None).is_err());
+        // No terminal to ask in: nothing is sent, whatever is on stdin.
+        let piped = super::hosted_consent(true, false, Some("y\n")).unwrap_err();
+        assert!(piped.contains("Nothing was sent"));
+    }
+
+    #[test]
+    fn only_a_local_ollama_skips_the_question() {
+        assert!(super::is_this_machine("http://localhost:11434"));
+        assert!(super::is_this_machine("http://127.0.0.1:11434/api"));
+        assert!(super::is_this_machine("http://[::1]:11434"));
+        assert!(!super::is_this_machine("https://ollama.example.com"));
+        assert!(!super::is_this_machine("http://192.168.1.20:11434"));
+    }
+
     use super::AskCommand;
     use crate::cli::execution_safety::{
         confirmed_default_no, confirmed_default_yes, effective_auto_confirm, execution_gate,
@@ -813,6 +903,7 @@ mod tests {
             local_only: false,
             format: "text".to_string(),
             verbose: false,
+            confirm_hosted: false,
         };
 
         let result = ask_cmd.query_local("test query");
@@ -840,6 +931,7 @@ mod tests {
             local_only: false,
             format: "text".to_string(),
             verbose: false,
+            confirm_hosted: false,
         };
 
         // Create a very long query (assuming ~1 token per 4 chars, need ~14000+ chars)
@@ -861,6 +953,7 @@ mod tests {
             local_only: false,
             format: "text".to_string(),
             verbose: true,
+            confirm_hosted: false,
         };
 
         let ask_cmd_quiet = AskCommand {
@@ -870,6 +963,7 @@ mod tests {
             local_only: false,
             format: "text".to_string(),
             verbose: false,
+            confirm_hosted: false,
         };
 
         assert!(ask_cmd_verbose.verbose, "Verbose should be true");
@@ -896,6 +990,7 @@ mod tests {
             local_only: true,
             format: "json".to_string(),
             verbose: true,
+            confirm_hosted: false,
         };
 
         let cloned = cmd.clone();
@@ -916,6 +1011,7 @@ mod tests {
             local_only: false,
             format: "json".to_string(),
             verbose: false,
+            confirm_hosted: false,
         };
 
         assert_eq!(ask_cmd.format, "json");

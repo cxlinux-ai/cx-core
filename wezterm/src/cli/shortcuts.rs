@@ -56,6 +56,7 @@ impl InstallCommand {
             local_only: self.local_only,
             format: "text".to_string(),
             verbose: self.verbose,
+            confirm_hosted: false,
         };
 
         if handle_install_intent(&query, &ask)? {
@@ -106,6 +107,7 @@ impl SetupCommand {
             local_only: self.local_only,
             format: "text".to_string(),
             verbose: self.verbose,
+            confirm_hosted: false,
         };
 
         if handle_install_intent(&query, &ask)? {
@@ -289,6 +291,7 @@ impl WhatCommand {
             local_only: self.local_only,
             format: self.format.clone(),
             verbose: self.verbose,
+            confirm_hosted: false,
         };
 
         ask.run()
@@ -339,6 +342,7 @@ impl FixCommand {
             local_only: self.local_only,
             format: "text".to_string(),
             verbose: self.verbose,
+            confirm_hosted: false,
         };
 
         ask.run_ai()
@@ -391,6 +395,7 @@ impl ExplainCommand {
             local_only: self.local_only,
             format: self.format.clone(),
             verbose: self.verbose,
+            confirm_hosted: false,
         };
 
         ask.run_ai()

@@ -75,7 +75,7 @@ A release candidate needs every row to pass on the commit being released.
 | 9 | Each AI backend answers, and a failure names its cause | `cx ask` with a local model, with `ANTHROPIC_API_KEY`, with `OLLAMA_HOST` | Failures pass (rejected key, missing model). A real answer has not been run on any backend |
 | 10 | The dashboard (Ctrl+Space) shows CPU, memory and the folder's git state, and its actions type working commands | Open it in a git repository | Pass under Xvfb |
 | 11 | The mux server starts and serves panes | `cx-mux-server --daemonize`, `cx cli --prefer-mux list` | Pass locally. Remote hosts still look for `wezterm`, see the backlog |
-| 12 | Format, unit tests and the release build are clean | The commands below | Pass: 95, 209 and 8 tests |
+| 12 | Format, unit tests and the release build are clean | The commands below | Pass: 97, 209 and 8 tests |
 | 13 | CI is green on the commit being released | The pull request's checks | Open. The four required checks passed on an earlier commit; Nix and macOS jobs fail on `main` too |
 | 14 | Keyboard-only use, contrast and screen-reader behaviour | Manual review | Not assessed |
 
@@ -100,7 +100,7 @@ demo/safety-demo.sh      # preview, run, audit and undo, in a temporary home
 4. Decide whether the free Core limits in the plan table (`wezterm-gui/src/subscription/tier.rs`: 50 AI queries a day, no own API key) apply to `cx ask`. Today `cx ask` checks neither, and no desktop feature calls the entitlement check, so a paid tier unlocks nothing yet. Connect and test the check before any paid feature ships; a hand-edited license file is currently accepted without asking the server.
 5. Devices activated before the device ID was made stable may need `cx activate` again. How the license server treats a changed ID is not verified from this repository.
 6. Remote multiplexing runs `wezterm` on the remote host (`wezterm-client/src/domain.rs`, `wezterm-client/src/client.rs`).
-7. Words that are not a command go to `cx ask`, which uses a configured AI key without asking. A single mistyped word and the snapshot commands are now refused; a reply may use up to 16,000 tokens. Decide whether `cx ask` should confirm before a hosted request.
+7. Words that are not a command go to `cx ask`. A single mistyped word and the snapshot commands are refused, and anything else needs a yes before it is sent to a hosted AI service; with no terminal to ask in, nothing is sent. An explicit `cx ask` sends without asking, and a reply may use up to 16,000 tokens.
 8. The update check inherited from WezTerm asks GitHub about WezTerm releases on start.
 9. Pricing and change-date wording differs between `LICENSE`, `docs/LICENSING.md` and `subscription/tier.rs`.
 10. Flags placed after a request (`cx ask "…" -d`) are read as part of the request and ignored.

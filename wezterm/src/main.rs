@@ -882,6 +882,7 @@ fn run() -> anyhow::Result<()> {
                 local_only: false,
                 format: "text".to_string(),
                 verbose: false,
+                confirm_hosted: true,
             };
             ask.run()
         }
