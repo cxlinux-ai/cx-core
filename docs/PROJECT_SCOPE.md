@@ -9,20 +9,20 @@ CX Terminal is an **AI-native terminal emulator** built on WezTerm, specifically
 - **Language**: Rust (2018 edition)
 - **Base**: Fork of WezTerm terminal emulator
 - **License**: BSL 1.1 for CX additions, MIT for WezTerm base
-- **AI Integration**: Side-panel for LLM interaction
-- **Voice Support**: Native voice capture via cpal
+- **AI Integration**: The `cx` command-line tool (a side panel is in development)
 - **IPC**: Secure Unix socket communication with cx-daemon
 
-## What CX Terminal Is NOT
+## What this repository ships
 
-CX Terminal is a terminal emulator. The following components are **not part of this repository**:
+- `cx-terminal`, also installed as `cx`: the command-line tool (`cx ask`, `cx install`, `cx new`, `cx activate`, …)
+- `cx-terminal-gui`: the terminal emulator
+- `cx-mux-server`: the multiplexer server
 
-- `cx` command-line tool
-- `cx wizard`, `cx config`, `cx install` commands
-- Python-based system administration scripts
-- Docker sandbox management
-- Package installation automation
-- Network configuration validation
+## What is not in this repository
+
+- The Python version of the tool (`cx wizard`, `cx config`), which has been retired
+- Distribution images and the APT repository contents (`cx-distro`, `packages`)
+- The website (`cx-web`)
 
 ## Repository Contents
 
@@ -31,7 +31,8 @@ CX Terminal is a terminal emulator. The following components are **not part of t
 - `wezterm-gui/src/ai/` - AI panel integration
 - `wezterm-gui/src/agents/` - CX agent system
 - `wezterm-gui/src/blocks/` - Command blocks system
-- `wezterm-gui/src/voice/` - Voice input support
+- `wezterm-gui/src/voice/` - Voice input scaffolding, not connected to the app
+- `wezterm/src/cli/` - The `cx` command-line tool
 - `shell-integration/` - Shell integration scripts
 - `config/src/` - Configuration and Lua bindings
 
@@ -51,18 +52,9 @@ CX Terminal is a terminal emulator. The following components are **not part of t
 GitHub issues should relate to:
 - Terminal emulator functionality
 - AI panel features
-- Voice input capabilities
+- The `cx` command-line tool
 - Build system problems
 - Documentation updates
 - WezTerm integration bugs
 
-Issues referencing "cx" CLI commands, Python files, or system administration features likely belong to a different repository or are outdated from a previous project iteration.
-
-## Related Projects
-
-If you're looking for CX Linux system administration tools, they may be located in:
-- A separate `cx` repository
-- The main CX Linux distribution repository
-- Integrated into the `cx-daemon` service
-
-For questions about project scope, please check this document or open a discussion.
+Issues about distribution images or package publishing belong in `cx-distro` or `packages`.

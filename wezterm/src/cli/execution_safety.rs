@@ -20,11 +20,7 @@ pub fn is_read_only_cx_cli(command: &str) -> bool {
     // Exact match only to prevent injection via suffix
     matches!(
         cmd,
-        "cx snapshots -l"
-            | "cx snapshots --list"
-            | "cx new --list"
-            | "cx daemon status"
-            | "cx daemon health"
+        "cx new --list" | "cx daemon status" | "cx daemon health"
     )
 }
 
@@ -48,7 +44,6 @@ pub fn print_dry_run_preview(commands: &[&str]) {
         eprintln!("│  $ {}", c);
     }
     eprintln!("└────────────────────────────────────────────────────────");
-    eprintln!("To run: add --execute (-d) and confirm at the prompt, or use -d -y");
     eprintln!();
 }
 
@@ -129,7 +124,7 @@ mod tests {
 
     #[test]
     fn read_only_cx_listing() {
-        assert!(is_read_only_cx_cli("cx snapshots -l"));
+        assert!(is_read_only_cx_cli("cx daemon status"));
         assert!(is_read_only_cx_cli("cx new --list"));
         assert!(!is_read_only_cx_cli("cx save my-work"));
         assert!(!is_read_only_cx_cli("cx daemon alerts --acknowledge-all"));
@@ -138,18 +133,18 @@ mod tests {
     #[test]
     fn read_only_rejects_command_injection() {
         // Command injection via semicolon
-        assert!(!is_read_only_cx_cli("cx snapshots -l; touch /tmp/x"));
-        assert!(!is_read_only_cx_cli("cx snapshots -l && rm -rf /"));
+        assert!(!is_read_only_cx_cli("cx new --list; touch /tmp/x"));
+        assert!(!is_read_only_cx_cli("cx new --list && rm -rf /"));
 
         // Command injection via pipe
-        assert!(!is_read_only_cx_cli("cx snapshots -l | sh"));
+        assert!(!is_read_only_cx_cli("cx new --list | sh"));
 
         // Command injection via command substitution
-        assert!(!is_read_only_cx_cli("cx snapshots -l $(malicious)"));
-        assert!(!is_read_only_cx_cli("cx snapshots -l `malicious`"));
+        assert!(!is_read_only_cx_cli("cx new --list $(malicious)"));
+        assert!(!is_read_only_cx_cli("cx new --list `malicious`"));
 
         // Additional arguments that don't match the exact pattern
-        assert!(!is_read_only_cx_cli("cx snapshots -l --extra"));
+        assert!(!is_read_only_cx_cli("cx new --list --extra"));
     }
 
     #[test]

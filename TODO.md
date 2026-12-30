@@ -12,9 +12,9 @@ Based on Mike's feature wishlist document. Prioritized by feasibility and impact
 ### 1.2 Core CLI Commands
 - [x] `cx ask` - AI-powered questions (DONE)
 - [x] `cx new <template> <name>` - Project scaffolding (DONE)
-- [x] `cx save <name>` - Save workspace snapshot (DONE)
-- [x] `cx restore <name>` - Restore workspace snapshot (DONE)
-- [x] `cx snapshots` - List/manage snapshots (DONE)
+- [ ] `cx save <name>` - Save workspace snapshot (command stub only; see #709)
+- [ ] `cx restore <name>` - Restore workspace snapshot (command stub only; see #709)
+- [ ] `cx snapshots` - List/manage snapshots (command stub only; see #709)
 - [ ] `cx share <file>` - Generate shareable link (local: copy to clipboard)
 - [ ] `cx preview <file>` - Preview HTML/MD/images in terminal
 

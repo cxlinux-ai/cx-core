@@ -60,10 +60,7 @@ impl SubscriptionManager {
     pub fn new() -> Self {
         let validator = LicenseValidator::new();
         let license = validator.load_license().ok();
-        let tier = license
-            .as_ref()
-            .map(|l| l.tier.clone())
-            .unwrap_or(SubscriptionTier::Core);
+        let tier = entitled_tier(license.as_ref(), &validator);
 
         Self {
             license,
@@ -139,6 +136,12 @@ impl SubscriptionManager {
         self.feature_gate = FeatureGate::new(license.tier.clone());
         self.license = Some(license);
         Ok(())
+    }
+
+    /// CX Terminal: lock paid features. The license record is kept so it can be
+    /// renewed or validated later.
+    pub fn use_free_tier(&mut self) {
+        self.feature_gate = FeatureGate::new(SubscriptionTier::Core);
     }
 
     /// Reload license from disk
@@ -256,6 +259,15 @@ impl SubscriptionManager {
     }
 }
 
+/// CX Terminal: the tier a stored license grants right now. Only a license that passes
+/// validation grants its tier; anything else is the free Core tier.
+fn entitled_tier(license: Option<&License>, validator: &LicenseValidator) -> SubscriptionTier {
+    match license {
+        Some(license) if validator.is_valid(license) => license.tier,
+        _ => SubscriptionTier::Core,
+    }
+}
+
 impl Default for SubscriptionManager {
     fn default() -> Self {
         Self::new()
@@ -334,6 +346,37 @@ mod tests {
     #[test]
     fn test_subscription_manager_creation() {
         let manager = SubscriptionManager::new();
+        assert_eq!(manager.tier(), SubscriptionTier::Core);
+    }
+
+    #[test]
+    fn only_a_valid_license_grants_its_tier() {
+        let validator = LicenseValidator::new();
+        let license = |expires_in_days: i64, validated_days_ago: i64| {
+            let mut license = License::new(
+                "id".into(),
+                "user@example.com".into(),
+                SubscriptionTier::Pro,
+                "key".into(),
+                chrono::Utc::now() + chrono::Duration::days(expires_in_days),
+            );
+            license.last_validated =
+                Some(chrono::Utc::now() - chrono::Duration::days(validated_days_ago));
+            license
+        };
+        let tier = |license: &License| entitled_tier(Some(license), &validator);
+
+        assert_eq!(tier(&license(30, 0)), SubscriptionTier::Pro);
+        assert_eq!(tier(&license(-1, 0)), SubscriptionTier::Core); // expired
+        assert_eq!(tier(&license(30, 30)), SubscriptionTier::Core); // not validated in time
+        let mut elsewhere = license(30, 0);
+        elsewhere.hardware_fingerprint = Some("another-device".into());
+        assert_eq!(tier(&elsewhere), SubscriptionTier::Core);
+        assert_eq!(entitled_tier(None, &validator), SubscriptionTier::Core);
+
+        let mut manager = SubscriptionManager::new();
+        manager.feature_gate = FeatureGate::new(SubscriptionTier::Pro);
+        manager.use_free_tier();
         assert_eq!(manager.tier(), SubscriptionTier::Core);
     }
 

@@ -208,7 +208,7 @@ backends:
 
   claude:
     api_key_env: CX_ANTHROPIC_KEY
-    model: claude-sonnet-4-20250514
+    model: claude-sonnet-5-6
 
   openai:
     api_key_env: OPENAI_API_KEY

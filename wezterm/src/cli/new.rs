@@ -180,6 +180,11 @@ fn print_available_templates() {
     println!("  cx new --list");
 }
 
+#[cfg(test)]
+pub(crate) fn template_exists(name: &str) -> bool {
+    find_template(name).is_some()
+}
+
 fn find_template(name: &str) -> Option<Template> {
     templates()
         .into_iter()

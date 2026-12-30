@@ -82,7 +82,7 @@ config.ai = {
   enabled = true,
   provider = "claude",  -- or "ollama", "openai"
   api_key = "...",      -- for cloud providers
-  model = "claude-3-5-sonnet-20241022",
+  model = "claude-sonnet-5-6",
 }
 ```
 

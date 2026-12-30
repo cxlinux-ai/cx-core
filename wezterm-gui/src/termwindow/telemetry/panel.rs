@@ -39,19 +39,20 @@ pub struct TelemetryAction {
 }
 
 impl TelemetryPanel {
-    pub fn new(pane_id: usize) -> Self {
-        let data = TelemetryData::collect();
+    pub fn new(pane_id: usize, cwd: Option<std::path::PathBuf>) -> Self {
+        let data = TelemetryData::collect(cwd);
 
         let actions = vec![
             TelemetryAction {
                 label: "Fix with AI".into(),
                 key: 'f',
-                command: "claude --fix-last-error\n".into(),
+                command: "cx fix\n".into(),
             },
             TelemetryAction {
                 label: "Explain Last".into(),
                 key: 'e',
-                command: "claude explain\n".into(),
+                // The shell fills in its previous command (bash and zsh)
+                command: "cx explain \"$(fc -ln -1)\"\n".into(),
             },
             TelemetryAction {
                 label: "Git Status".into(),
@@ -59,7 +60,7 @@ impl TelemetryPanel {
                 command: "git status\n".into(),
             },
             TelemetryAction {
-                label: "Run Tests".into(),
+                label: "Run Cargo Tests".into(),
                 key: 't',
                 command: "cargo test\n".into(),
             },

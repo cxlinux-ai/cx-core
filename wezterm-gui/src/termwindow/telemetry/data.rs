@@ -30,6 +30,9 @@ pub struct TelemetryData {
     pub cwd: Option<PathBuf>,
     /// Last update time
     pub last_update: Instant,
+    /// Previous `/proc/stat` totals (busy, all), for measuring CPU use
+    #[cfg(target_os = "linux")]
+    cpu_times: Option<(u64, u64)>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -62,14 +65,27 @@ impl Default for TelemetryData {
             last_command: None,
             cwd: None,
             last_update: Instant::now(),
+            #[cfg(target_os = "linux")]
+            cpu_times: None,
         }
     }
 }
 
 impl TelemetryData {
-    /// Create new telemetry data and collect current stats
-    pub fn collect() -> Self {
-        let mut data = Self::default();
+    /// Create new telemetry data and collect current stats for a pane in `cwd`
+    pub fn collect(cwd: Option<PathBuf>) -> Self {
+        let mut data = Self {
+            cwd,
+            ..Self::default()
+        };
+        // CPU use is the difference between two readings, so take the first one now.
+        #[cfg(target_os = "linux")]
+        {
+            data.cpu_times = std::fs::read_to_string("/proc/stat")
+                .ok()
+                .and_then(|stat| parse_cpu_times(&stat));
+            std::thread::sleep(Duration::from_millis(100));
+        }
         data.refresh();
         data
     }
@@ -225,18 +241,35 @@ impl TelemetryData {
     }
 
     #[cfg(target_os = "linux")]
-    fn parse_linux_cpu(&mut self, _stat: &str) {
-        // Simplified - would need to track deltas for accurate reading
-        self.cpu_percent = 0.0;
+    fn parse_linux_cpu(&mut self, stat: &str) {
+        let now = parse_cpu_times(stat);
+        if let (Some((busy, all)), Some((prev_busy, prev_all))) = (now, self.cpu_times) {
+            let elapsed = all.saturating_sub(prev_all);
+            if elapsed > 0 {
+                self.cpu_percent = busy.saturating_sub(prev_busy) as f32 / elapsed as f32 * 100.0;
+            }
+        }
+        self.cpu_times = now;
     }
 
-    /// Refresh Git status for current directory
+    /// `git`, run in the pane's directory rather than the terminal's own
+    fn git(&self, args: &[&str]) -> std::io::Result<std::process::Output> {
+        let cwd = self.cwd.as_ref().ok_or(std::io::ErrorKind::NotFound)?;
+        Command::new("git").args(args).current_dir(cwd).output()
+    }
+
+    /// Refresh Git status for the pane's directory
     fn refresh_git_status(&mut self) {
+        // A remote pane, or one that has not reported a directory: the terminal's own
+        // directory would describe an unrelated repository.
+        if self.cwd.is_none() {
+            self.git_branch = None;
+            self.git_status = GitStatus::Unknown;
+            return;
+        }
+
         // Get current git branch
-        if let Ok(output) = Command::new("git")
-            .args(["branch", "--show-current"])
-            .output()
-        {
+        if let Ok(output) = self.git(&["branch", "--show-current"]) {
             if output.status.success() {
                 let branch = String::from_utf8_lossy(&output.stdout).trim().to_string();
                 if !branch.is_empty() {
@@ -246,7 +279,7 @@ impl TelemetryData {
         }
 
         // Get git status
-        if let Ok(output) = Command::new("git").args(["status", "--porcelain"]).output() {
+        if let Ok(output) = self.git(&["status", "--porcelain"]) {
             if output.status.success() {
                 let status = String::from_utf8_lossy(&output.stdout);
                 let lines: Vec<&str> = status.lines().collect();
@@ -320,7 +353,67 @@ impl TelemetryData {
             (Some(branch), GitStatus::Staged) => format!(" {} +{}", branch, self.git_changes),
             (Some(branch), GitStatus::Mixed) => format!(" {} ±{}", branch, self.git_changes),
             (Some(branch), _) => format!(" {}", branch),
+            (None, GitStatus::Unknown) => "unknown".to_string(),
             (None, _) => "Not a git repo".to_string(),
         }
+    }
+}
+
+/// Busy and total time from the summary line of `/proc/stat`.
+#[cfg(target_os = "linux")]
+fn parse_cpu_times(stat: &str) -> Option<(u64, u64)> {
+    // user nice system idle iowait irq softirq steal; guest time is already in user
+    let fields: Vec<u64> = stat
+        .lines()
+        .next()?
+        .strip_prefix("cpu ")?
+        .split_whitespace()
+        .take(8)
+        .map(|field| field.parse().ok())
+        .collect::<Option<_>>()?;
+    let idle = fields.get(3)? + fields.get(4)?;
+    let all: u64 = fields.iter().sum();
+    Some((all - idle, all))
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cpu_percent_is_the_change_between_readings() {
+        let mut data = TelemetryData::default();
+        data.parse_linux_cpu("cpu  100 0 100 700 100 0 0 0 50 0\ncpu0 1 2 3\n");
+        assert_eq!(data.cpu_percent, 0.0);
+        // 100 more ticks, 25 of them busy
+        data.parse_linux_cpu("cpu  120 0 105 770 105 0 0 0 60 0\n");
+        assert_eq!(data.cpu_percent, 25.0);
+    }
+
+    #[test]
+    fn git_status_is_read_from_the_panes_directory() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut data = TelemetryData {
+            cwd: Some(dir.path().to_path_buf()),
+            ..Default::default()
+        };
+        data.refresh_git_status();
+        assert_eq!(data.git_status, GitStatus::NotRepo);
+
+        let mut elsewhere = TelemetryData::default();
+        elsewhere.refresh_git_status();
+        assert_eq!(elsewhere.git_status, GitStatus::Unknown);
+
+        // CX Terminal: `git init -b` needs git 2.28; Ubuntu 20.04 ships 2.25.
+        assert!(data.git(&["init", "-q"]).unwrap().status.success());
+        assert!(data
+            .git(&["symbolic-ref", "HEAD", "refs/heads/demo"])
+            .unwrap()
+            .status
+            .success());
+        std::fs::write(dir.path().join("new"), "").unwrap();
+        data.refresh_git_status();
+        assert_eq!(data.git_branch.as_deref(), Some("demo"));
+        assert_eq!(data.git_status, GitStatus::Dirty);
     }
 }

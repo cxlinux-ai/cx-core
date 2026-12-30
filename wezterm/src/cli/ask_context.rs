@@ -85,13 +85,6 @@ impl ProjectContext {
             .unwrap_or(false)
     }
 
-    /// Generate a smart name for snapshots based on context
-    pub fn smart_snapshot_name(&self) -> String {
-        let base = self.dir_name.replace(' ', "-").to_lowercase();
-        let timestamp = chrono::Local::now().format("%m%d");
-        format!("{}-{}", base, timestamp)
-    }
-
     /// Get context string for AI prompts
     #[allow(dead_code)]
     pub fn to_prompt_context(&self) -> String {
@@ -120,18 +113,5 @@ mod tests {
     fn test_context_detection() {
         let ctx = ProjectContext::detect();
         assert!(!ctx.dir_name.is_empty());
-    }
-
-    #[test]
-    fn test_smart_name() {
-        let ctx = ProjectContext {
-            cwd: PathBuf::from("/tmp/my-project"),
-            dir_name: "my-project".to_string(),
-            project_type: None,
-            is_git_repo: false,
-            has_uncommitted: false,
-        };
-        let name = ctx.smart_snapshot_name();
-        assert!(name.starts_with("my-project-"));
     }
 }

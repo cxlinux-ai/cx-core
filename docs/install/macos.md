@@ -57,14 +57,14 @@ cd cx-core
 # Build release binary
 cargo build --release
 
-# The binary will be at target/release/wezterm-gui
+# The binary will be at target/release/cx-terminal-gui
 ```
 
 ### Create App Bundle
 
 ```bash
 # Build the macOS app bundle
-cargo build --release -p wezterm-gui
+cargo build --release -p cx-terminal-gui
 ./ci/macos-bundle.sh
 ```
 

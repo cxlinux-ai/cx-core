@@ -3283,7 +3283,10 @@ impl TermWindow {
             ToggleAIPanel => {
                 use telemetry::TelemetryPanel;
                 let pane_id = pane.pane_id();
-                let modal = TelemetryPanel::new(pane_id);
+                let cwd = pane
+                    .get_current_working_dir(CachePolicy::AllowStale)
+                    .and_then(|url| telemetry::local_path(&url));
+                let modal = TelemetryPanel::new(pane_id, cwd);
                 self.set_modal(Rc::new(modal));
             }
             AIExplainSelection => {

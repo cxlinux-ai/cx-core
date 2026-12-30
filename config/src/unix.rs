@@ -117,15 +117,22 @@ impl UnixDomain {
         match self.serve_command.as_ref() {
             Some(cmd) => Ok(cmd.iter().map(Into::into).collect()),
             None => Ok(vec![
-                std::env::current_exe()?
-                    .with_file_name(if cfg!(windows) {
-                        "wezterm-mux-server.exe"
-                    } else {
-                        "wezterm-mux-server"
-                    })
-                    .into_os_string(),
+                mux_server_executable(&std::env::current_exe()?).into_os_string(),
                 OsString::from("--daemonize"),
             ]),
         }
+    }
+}
+
+/// CX Terminal: locate the mux server next to the running binary. Packages install
+/// `cx-mux-server`; `wezterm-mux-server` is accepted when only that one exists.
+fn mux_server_executable(current_exe: &std::path::Path) -> PathBuf {
+    let suffix = std::env::consts::EXE_SUFFIX;
+    let packaged = current_exe.with_file_name(format!("cx-mux-server{}", suffix));
+    let legacy = current_exe.with_file_name(format!("wezterm-mux-server{}", suffix));
+    if !packaged.exists() && legacy.exists() {
+        legacy
+    } else {
+        packaged
     }
 }

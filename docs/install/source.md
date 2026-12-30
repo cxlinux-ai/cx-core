@@ -62,10 +62,10 @@ brew install pkg-config fontconfig freetype openssl cmake
 
 ```bash
 # GUI application only
-cargo build --release -p wezterm-gui
+cargo build --release -p cx-terminal-gui
 
 # CLI only  
-cargo build --release -p wezterm
+cargo build --release -p cx-terminal
 
 # Mux server
 cargo build --release -p wezterm-mux-server
@@ -94,20 +94,20 @@ cargo build --release --no-default-features --features wayland
 cargo run --release --bin wezterm-gui
 
 # Or from the build output
-./target/release/wezterm-gui
+./target/release/cx-terminal-gui
 ```
 
 ### Installation
 
 ```bash
 # System-wide
-sudo install -Dm755 target/release/wezterm /usr/bin/cx-terminal
-sudo install -Dm755 target/release/wezterm-gui /usr/bin/cx-terminal-gui
+sudo install -Dm755 target/release/cx-terminal /usr/bin/cx-terminal
+sudo install -Dm755 target/release/cx-terminal-gui /usr/bin/cx-terminal-gui
 
 # Local
 mkdir -p ~/.local/bin
-cp target/release/wezterm ~/.local/bin/cx-terminal
-cp target/release/wezterm-gui ~/.local/bin/cx-terminal-gui
+cp target/release/cx-terminal ~/.local/bin/cx-terminal
+cp target/release/cx-terminal-gui ~/.local/bin/cx-terminal-gui
 ```
 
 ### Troubleshooting
@@ -128,5 +128,5 @@ export OPENSSL_DIR=$(brew --prefix openssl)
 
 **GPU issues**: Try software rendering:
 ```bash
-WGPU_BACKEND=gl ./target/release/wezterm-gui
+WGPU_BACKEND=gl ./target/release/cx-terminal-gui
 ```

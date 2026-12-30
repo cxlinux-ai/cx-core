@@ -7,7 +7,7 @@ Licensed under the Business Source License 1.1
 
 use anyhow::{Context, Result};
 use std::path::Path;
-use std::process::{Command, ExitStatus};
+use std::process::{Command, ExitStatus, Stdio};
 
 /// Which sandbox wrapper was selected (if any).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -160,63 +160,89 @@ fn run_firejail_in(command: &str, cwd: Option<&Path>) -> Result<ExitStatus> {
     cmd.status().context("firejail failed to start")
 }
 
-/// Minimal bubblewrap: read-only system roots, writable /tmp, no new privileges.
+/// The bubblewrap mounts, parents before children: bubblewrap applies them in order and a
+/// later mount hides whatever an earlier one put below it. The working directory is writable
+/// even when it is inside HOME (read-only) or /tmp (private).
+fn bubblewrap_mounts(working_dir: &Path, home: Option<&Path>) -> Result<Vec<String>> {
+    let mut mounts: Vec<(&str, &Path)> = ["/usr", "/bin", "/lib", "/lib64", "/etc", "/sbin"]
+        .iter()
+        .map(|dir| ("--ro-bind", Path::new(*dir)))
+        .filter(|(_, dir)| dir.exists())
+        .collect();
+    mounts.push(("--tmpfs", Path::new("/tmp")));
+    if let Some(home) = home.filter(|home| home.exists() && *home != working_dir) {
+        mounts.push(("--ro-bind", home));
+    }
+    mounts.push(("--bind", working_dir));
+    // Stable: for the same path, the working directory stays last and wins.
+    mounts.sort_by_key(|(_, dir)| dir.components().count());
+
+    let mut args = Vec::new();
+    for (kind, dir) in mounts {
+        let dir = dir.to_str().context("path is not valid UTF-8")?.to_string();
+        args.push(kind.to_string());
+        if kind != "--tmpfs" {
+            args.push(dir.clone());
+        }
+        args.push(dir);
+    }
+    Ok(args)
+}
+
+/// Whether bubblewrap can create a sandbox on this system. Some distributions install it but
+/// block the user namespaces it needs.
+fn bubblewrap_works() -> bool {
+    Command::new("bwrap")
+        .args(["--ro-bind", "/", "/", "--unshare-all", "--", "true"])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .map(|status| status.success())
+        .unwrap_or(false)
+}
+
+/// Minimal bubblewrap: read-only system roots, private /tmp, no network, no new privileges.
 /// Binds the current working directory as read-write and HOME as read-only.
 fn run_bubblewrap_in(command: &str, cwd: Option<&Path>) -> Result<ExitStatus> {
-    eprintln!("(sandbox: bubblewrap — read-only bind mounts, tmpfs /tmp, cwd+home bound)");
-
     // Resolve the working directory
     let working_dir = if let Some(dir) = cwd {
         dir.to_path_buf()
     } else {
         std::env::current_dir().context("failed to get current directory")?
     };
-
-    let mut cmd = Command::new("bwrap");
-
-    // Read-only system directories
-    for bind in ["/usr", "/bin", "/lib", "/lib64", "/etc", "/sbin"] {
-        if Path::new(bind).exists() {
-            cmd.args(["--ro-bind", bind, bind]);
-        }
-    }
-
-    // Bind current working directory as read-write so file operations work
-    if working_dir.exists() {
-        cmd.args([
-            "--bind",
-            working_dir
-                .to_str()
-                .context("cwd path is not valid UTF-8")?,
-            working_dir
-                .to_str()
-                .context("cwd path is not valid UTF-8")?,
-        ]);
-    } else {
+    if !working_dir.exists() {
         anyhow::bail!(
             "Working directory does not exist: {}. Cannot create safe sandbox.",
             working_dir.display()
         );
     }
 
-    // Bind HOME as read-only if it exists and is different from cwd
-    if let Some(home) = dirs::home_dir() {
-        if home.exists() && home != working_dir {
-            cmd.args([
-                "--ro-bind",
-                home.to_str().context("home path is not valid UTF-8")?,
-                home.to_str().context("home path is not valid UTF-8")?,
-            ]);
-        }
+    if !bubblewrap_works() {
+        anyhow::bail!(
+            "bubblewrap (bwrap) is installed but this system does not let it create a sandbox, \
+             so nothing was run. On Ubuntu 24.04 and later, AppArmor blocks it by default; see \
+             the sandbox section of docs/safety/CLAIMS_VERIFICATION.md. You can also copy the \
+             command shown above and run it yourself."
+        );
     }
 
+    // Started in the home folder itself, the home folder is the writable folder.
+    if dirs::home_dir().as_deref() == Some(working_dir.as_path()) {
+        eprintln!("(sandbox: bubblewrap — this folder, your home folder, is writable; no network)");
+    } else {
+        eprintln!("(sandbox: bubblewrap — this folder writable, home read-only, no network)");
+    }
+
+    let mut cmd = Command::new("bwrap");
+    cmd.args(bubblewrap_mounts(
+        &working_dir,
+        dirs::home_dir().as_deref(),
+    )?);
     cmd.args([
         "--proc",
         "/proc",
         "--dev",
         "/dev",
-        "--tmpfs",
-        "/tmp",
         "--die-with-parent",
         "--unshare-all",
         "--chdir",
@@ -241,6 +267,34 @@ mod tests {
     fn backend_label_strings() {
         assert_eq!(sandbox_backend_label(SandboxBackend::Firejail), "firejail");
         assert_eq!(sandbox_backend_label(SandboxBackend::None), "none");
+    }
+
+    fn mount_position(args: &[String], kind: &str, dir: &str) -> usize {
+        args.windows(2)
+            .position(|pair| pair[0] == kind && pair[1] == dir)
+            .unwrap_or_else(|| panic!("no {} {} in {:?}", kind, dir, args))
+    }
+
+    #[test]
+    fn project_inside_home_or_tmp_is_mounted_last() {
+        let home = tempfile::tempdir().unwrap();
+        let project = home.path().join("project");
+        let args = bubblewrap_mounts(&project, Some(home.path())).unwrap();
+        let writable = mount_position(&args, "--bind", project.to_str().unwrap());
+        assert!(writable > mount_position(&args, "--ro-bind", home.path().to_str().unwrap()));
+        assert!(writable > mount_position(&args, "--tmpfs", "/tmp"));
+    }
+
+    #[test]
+    fn home_stays_read_only_when_working_above_it() {
+        let above = tempfile::tempdir().unwrap();
+        let home = above.path().join("user");
+        std::fs::create_dir(&home).unwrap();
+        let args = bubblewrap_mounts(above.path(), Some(&home)).unwrap();
+        assert!(
+            mount_position(&args, "--ro-bind", home.to_str().unwrap())
+                > mount_position(&args, "--bind", above.path().to_str().unwrap())
+        );
     }
 
     #[test]

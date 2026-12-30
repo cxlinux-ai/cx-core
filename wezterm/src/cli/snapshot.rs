@@ -11,6 +11,13 @@ You may not use this file except in compliance with the License.
 
 use clap::Parser;
 
+fn not_available(command: &str) -> anyhow::Result<()> {
+    anyhow::bail!(
+        "workspace snapshots are not available in this release; `{}` did nothing",
+        command
+    )
+}
+
 /// Command to save the current workspace as a snapshot.
 ///
 /// Captures the current state of all tabs, panes, and their working
@@ -36,16 +43,10 @@ pub struct SaveCommand {
 impl SaveCommand {
     /// Execute the save command to create a workspace snapshot.
     ///
-    /// Currently a stub implementation. Future versions will persist
-    /// the workspace state to disk.
-    ///
-    /// # Returns
-    ///
-    /// Returns `Ok(())` on success, or an error if saving fails.
+    /// Not implemented yet: always returns an error, so scripts never mistake it
+    /// for a completed operation.
     pub fn run(&self) -> anyhow::Result<()> {
-        eprintln!("CX Terminal: 'save' command is not yet implemented.");
-        eprintln!("This feature will save current workspace as a snapshot.");
-        Ok(())
+        not_available("save")
     }
 }
 
@@ -68,19 +69,10 @@ pub struct RestoreCommand {
 impl RestoreCommand {
     /// Execute the restore command to load a workspace snapshot.
     ///
-    /// Currently a stub implementation. Future versions will restore
-    /// the workspace state from disk.
-    ///
-    /// # Returns
-    ///
-    /// Returns `Ok(())` on success, or an error if restoration fails.
+    /// Not implemented yet: always returns an error, so scripts never mistake it
+    /// for a completed operation.
     pub fn run(&self) -> anyhow::Result<()> {
-        eprintln!(
-            "CX Terminal: 'restore' command is not yet implemented. Snapshot: {}",
-            self.name
-        );
-        eprintln!("This feature will restore a workspace from a snapshot.");
-        Ok(())
+        not_available("restore")
     }
 }
 
@@ -109,15 +101,30 @@ pub struct SnapshotsCommand {
 impl SnapshotsCommand {
     /// Execute the snapshots command to list or manage snapshots.
     ///
-    /// Currently a stub implementation. Future versions will interact
-    /// with the snapshot storage system.
-    ///
-    /// # Returns
-    ///
-    /// Returns `Ok(())` on success, or an error if the operation fails.
+    /// Not implemented yet: always returns an error, so scripts never mistake it
+    /// for a completed operation.
     pub fn run(&self) -> anyhow::Result<()> {
-        eprintln!("CX Terminal: 'snapshots' command is not yet implemented.");
-        eprintln!("This feature will list and manage workspace snapshots.");
-        Ok(())
+        not_available("snapshots")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn unavailable_commands_fail_instead_of_reporting_success() {
+        let save = SaveCommand {
+            name: None,
+            description: None,
+        };
+        let restore = RestoreCommand { name: "x".into() };
+        let snapshots = SnapshotsCommand {
+            list: true,
+            delete: None,
+        };
+        assert!(save.run().is_err());
+        assert!(restore.run().is_err());
+        assert!(snapshots.run().is_err());
     }
 }

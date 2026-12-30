@@ -19,43 +19,44 @@ echo "error log" | cx ask --do "fix this" # Pipe input
 **Flags:**
 | Flag | Short | Description |
 |------|-------|-------------|
-| `--do` | `-d` | Execute suggested commands (with confirmation) |
-| `--yes` | `-y` | Skip confirmation prompts |
+| `--execute` | `-d` | Run the suggested commands after a `[y/N]` confirmation (alias: `--do`) |
+| `--yes` | `-y` | Skip the confirmation; ignored without `-d` |
 | `--local` | | Use local AI model only (Mistral 7B) |
 | `--format` | `-f` | Output format: `text` (default) or `json` |
 | `--verbose` | `-v` | Verbose output |
 
 **Smart routing:** `cx ask` detects intent and routes to CX primitives when possible:
 - `cx ask "create a python project"` → `cx new python <name>`
-- `cx ask "save my work"` → `cx save <smart-name>`
+- `cx ask "list templates"` → `cx new --list`
 
 ---
 
 ### `cx install`
 
-Install packages or software using natural language. Shortcut for `cx ask --do "install ..."`.
+Install packages or software using natural language. Shows the command and changes nothing unless you add `-d`.
 
 ```bash
-cx install docker
-cx install "python 3.12 with pip"
-cx install -y nodejs           # Skip confirmation
+cx install nginx               # Preview only
+cx install -d nginx            # Simulate with apt-get -s, then ask [y/N]
+cx install -d -y nginx         # Run without asking
 ```
 
-**Flags:** `--yes (-y)`, `--local`, `--verbose (-v)`
+**Flags:** `--execute (-d)`, `--yes (-y)`, `--local`, `--verbose (-v)`
 
 ---
 
 ### `cx setup`
 
-Setup or configure systems using natural language. Shortcut for `cx ask --do "setup ..."`.
+Setup or configure systems using natural language. Previews by default, like `cx install`.
 
 ```bash
 cx setup "ssh key for github"
-cx setup "firewall with ufw"
-cx setup -y "postgresql database"
+cx setup -d "firewall with ufw"
+cx setup shell                 # Let `cx fix` see the last failed command (bash, zsh)
+cx setup shell --remove        # Undo that
 ```
 
-**Flags:** `--yes (-y)`, `--local`, `--verbose (-v)`
+**Flags:** `--execute (-d)`, `--yes (-y)`, `--local`, `--verbose (-v)`
 
 ---
 
@@ -66,12 +67,12 @@ Fix errors or problems using AI. Reads the last error automatically if no argume
 ```bash
 cx fix                              # Fix last command's error
 cx fix "permission denied on /var"
-cx fix -y "broken apt packages"     # Auto-confirm fix
+cx fix -d "broken apt packages"     # Offer to run the fix
 ```
 
-**Flags:** `--yes (-y)`, `--local`, `--verbose (-v)`
+**Flags:** `--execute (-d)`, `--yes (-y)`, `--local`, `--verbose (-v)`
 
-**Error capture:** Uses `~/.cx/last_error` file from shell integration to automatically capture the last failed command's output.
+**Without an argument:** after `cx setup shell`, your shell records the last failed command and its exit code in `~/.cx/last_error` (readable only by you). The command's output is not recorded, so pass the message yourself when it matters.
 
 ---
 
@@ -115,46 +116,13 @@ cx new react my-app
 cx new rust my-cli
 ```
 
-**Available templates:** `python`, `node`, `react`, `nextjs`, `go`, `rust`, `api` (FastAPI), `docker`, `db` (SQLite)
-
-Templates are stored in `~/.cx/templates/` or `/usr/share/cx-terminal/templates/`.
-
----
-
-### `cx save`
-
-Save a workspace snapshot.
-
-```bash
-cx save my-feature        # Save current workspace state
-cx save                   # Auto-generated name
-```
-
----
-
-### `cx restore`
-
-Restore a previously saved workspace snapshot.
-
-```bash
-cx restore my-feature
-```
-
----
-
-### `cx snapshots`
-
-List and manage saved workspace snapshots.
-
-```bash
-cx snapshots              # List all snapshots
-```
+**Available templates:** `python`, `rust`, `node`, `react`, `nextjs`, `fastapi`, `go`, `docker`
 
 ---
 
 ## Quick Blocks
 
-Type these shortcuts directly in the terminal to quickly scaffold environments:
+With the [CX shell integration](INSTALL.md#install-shell-integration) for Bash or Zsh loaded, these commands scaffold a project. Add a name to choose the folder, for example `/python my-app`.
 
 | Command | Description |
 |---------|-------------|
@@ -173,38 +141,24 @@ Type these shortcuts directly in the terminal to quickly scaffold environments:
 
 ## Keyboard Shortcuts
 
-### macOS
-
 | Shortcut | Action |
 |----------|--------|
-| `Cmd+K` | Quick AI Ask |
-| `Cmd+Shift+N` | New project from template |
-| `Cmd+Shift+S` | Show snapshots |
-| `Cmd+O` | Show snapshots for restore |
-| `Cmd+Shift+F` | Find files |
-| `Cmd+Shift+H` | Show CX help |
+| `Ctrl+Space` | Open the system dashboard (`Esc` closes it) |
 
-### Linux
-
-| Shortcut | Action |
-|----------|--------|
-| `Ctrl+K` | Quick AI Ask |
-| `Ctrl+Shift+N` | New project from template |
-| `Ctrl+Shift+S` | Show snapshots |
-| `Ctrl+O` | Show snapshots for restore |
-| `Ctrl+Shift+F` | Find files |
-| `Ctrl+Shift+H` | Show CX help |
+Every other shortcut follows the terminal's defaults. Run `cx show-keys` to list the ones active on your machine.
 
 ---
 
 ## AI Provider Configuration
 
-CX Terminal connects to AI via the CX daemon. Supported providers:
+`cx` tries these in order and uses the first that answers:
 
-- **Cloud:** OpenAI, Anthropic (via CX daemon)
-- **Local:** Mistral 7B (via `--local` flag)
+1. The CX daemon, if it is running (`/run/user/<uid>/cx/daemon.sock` or `/var/run/cx/daemon.sock`)
+2. The local model, after `cx ai download`
+3. Claude, when `ANTHROPIC_API_KEY` is set (`CX_CLAUDE_MODEL` chooses the model)
+4. Ollama, when `OLLAMA_HOST` is set (`OLLAMA_MODEL` chooses the model)
 
-The daemon socket is located at `~/.cx/daemon.sock`.
+With `--local`, no cloud service is contacted.
 
 ---
 

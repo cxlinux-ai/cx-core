@@ -380,7 +380,9 @@ EOF
         chmod 0755 pkg/debian/DEBIAN/prerm
         mv pkg/debian/control pkg/debian/DEBIAN/control
         sed -i '/^Source:/d' pkg/debian/DEBIAN/control  # The `Source:` field needs to be valid in a binary package
-        echo $deps | sed -e 's/shlibs:Depends=/Depends: /' >> pkg/debian/DEBIAN/control
+        # libEGL is loaded at run time, so dpkg-shlibdeps cannot see it.
+        echo $deps | sed -e 's/shlibs:Depends=/Depends: libegl1, /' >> pkg/debian/DEBIAN/control
+        echo 'Recommends: libgl1-mesa-dri' >> pkg/debian/DEBIAN/control
         cat pkg/debian/DEBIAN/control
 
         install -Dm644 assets/icon/terminal.png pkg/debian/usr/share/icons/hicolor/128x128/apps/org.cxlinux.cx-terminal.png
@@ -390,6 +392,7 @@ EOF
         install -Dm644 assets/shell-completion/bash pkg/debian/usr/share/bash-completion/completions/cx-terminal
         install -Dm644 assets/shell-completion/zsh pkg/debian/usr/share/zsh/functions/Completion/Unix/_cx-terminal
         install -Dm644 assets/shell-integration/* -t pkg/debian/etc/profile.d
+        install -Dm644 shell-integration/cx.* -t pkg/debian/usr/share/cx-terminal/shell-integration
 
         if [[ "$BUILD_REASON" == "Schedule" ]] ; then
           debname=cx-terminal-nightly.$distro$distver

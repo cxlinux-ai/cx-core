@@ -10,6 +10,23 @@ use std::pin::Pin;
 
 // CX Terminal: Claude API implementation
 
+/// Default hosted model. Override with `CX_CLAUDE_MODEL`.
+/// Keep in sync with `DEFAULT_CLAUDE_MODEL` in `wezterm/src/cli/ai_http.rs`.
+pub const DEFAULT_CLAUDE_MODEL: &str = "claude-sonnet-5-6";
+
+/// Thinking tokens count against the limit, so a small value can end a reply before
+/// any text is produced. The shared default (2048) suits local models only.
+const MIN_MAX_TOKENS: u32 = 16_000;
+
+/// Model for the Claude provider: `CX_CLAUDE_MODEL`, or the default.
+pub fn claude_model() -> String {
+    std::env::var("CX_CLAUDE_MODEL")
+        .ok()
+        .map(|m| m.trim().to_string())
+        .filter(|m| !m.is_empty())
+        .unwrap_or_else(|| DEFAULT_CLAUDE_MODEL.to_string())
+}
+
 /// Claude API Provider
 pub struct ClaudeProvider {
     config: AIProviderConfig,
@@ -49,10 +66,10 @@ impl ClaudeProvider {
             })
             .collect();
 
+        // `temperature` is left out: current models reject sampling parameters.
         let mut body = serde_json::json!({
             "model": self.config.model,
-            "max_tokens": self.config.max_tokens,
-            "temperature": self.config.temperature,
+            "max_tokens": self.config.max_tokens.max(MIN_MAX_TOKENS),
             "messages": api_messages,
             "stream": stream,
         });
@@ -73,17 +90,22 @@ impl ClaudeProvider {
         //   "usage": { "input_tokens": N, "output_tokens": M }
         // }
 
-        let content = json["content"]
-            .as_array()
-            .and_then(|arr| arr.first())
-            .and_then(|c| c["text"].as_str())
-            .ok_or_else(|| AIError::InvalidResponse("Missing content in response".to_string()))?;
-
         let finish_reason = json["stop_reason"].as_str().map(String::from);
+
+        // A reply can open with thinking blocks, so collect text wherever it appears.
+        let content: String = json["content"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|block| block["type"] == "text")
+            .filter_map(|block| block["text"].as_str())
+            .collect();
+        check_reply(&content, finish_reason.as_deref())?;
+
         let tokens_used = json["usage"]["output_tokens"].as_u64().map(|n| n as u32);
 
         Ok(AIResponse {
-            content: content.to_string(),
+            content,
             finish_reason,
             tokens_used,
         })
@@ -188,7 +210,7 @@ impl AIProvider for ClaudeProvider {
                 .await
                 .map_err(|e| AIError::NetworkError(e.to_string()))?;
 
-            let chunks = parse_sse_stream(&text);
+            let chunks = parse_sse_stream(&text)?;
             Ok(AIResponseStream::new(chunks))
         })
     }
@@ -202,28 +224,60 @@ impl AIProvider for ClaudeProvider {
     }
 }
 
+/// Turn a declined or empty reply into an error, so the panel never shows a blank answer.
+fn check_reply(text: &str, stop_reason: Option<&str>) -> Result<(), AIError> {
+    if stop_reason == Some("refusal") {
+        return Err(AIError::ApiError(
+            "Claude declined to answer this request".to_string(),
+        ));
+    }
+    if text.trim().is_empty() {
+        return Err(AIError::InvalidResponse(format!(
+            "the reply had no text (stop reason: {})",
+            stop_reason.unwrap_or("unknown")
+        )));
+    }
+    Ok(())
+}
+
 /// Parse Server-Sent Events stream from Claude
-fn parse_sse_stream(data: &str) -> Vec<String> {
+fn parse_sse_stream(data: &str) -> Result<Vec<String>, AIError> {
     let mut chunks = Vec::new();
+    let mut stop_reason = None;
 
     for line in data.lines() {
-        if let Some(json_str) = line.strip_prefix("data: ") {
-            if json_str == "[DONE]" {
-                break;
-            }
-
-            if let Ok(json) = serde_json::from_str::<serde_json::Value>(json_str) {
-                // Handle content_block_delta events
-                if json["type"].as_str() == Some("content_block_delta") {
-                    if let Some(text) = json["delta"]["text"].as_str() {
-                        chunks.push(text.to_string());
-                    }
+        let Some(json_str) = line.strip_prefix("data:") else {
+            continue;
+        };
+        let Ok(json) = serde_json::from_str::<serde_json::Value>(json_str.trim_start()) else {
+            continue;
+        };
+        match json["type"].as_str() {
+            Some("content_block_delta") => {
+                if let Some(text) = json["delta"]["text"].as_str() {
+                    chunks.push(text.to_string());
                 }
             }
+            Some("message_delta") => {
+                if let Some(reason) = json["delta"]["stop_reason"].as_str() {
+                    stop_reason = Some(reason.to_string());
+                }
+            }
+            // Errors can arrive after the 200 response has started.
+            Some("error") => {
+                return Err(AIError::ApiError(
+                    json["error"]["message"]
+                        .as_str()
+                        .unwrap_or("Unknown error")
+                        .to_string(),
+                ));
+            }
+            _ => {}
         }
     }
 
-    chunks
+    check_reply(&chunks.concat(), stop_reason.as_deref())?;
+    Ok(chunks)
 }
 
 #[cfg(test)]
@@ -237,7 +291,7 @@ mod tests {
             provider_type: AIProviderType::Claude,
             endpoint: "https://api.anthropic.com/v1/messages".to_string(),
             api_key: Some("test-key".to_string()),
-            model: "claude-3-5-sonnet-20241022".to_string(),
+            model: DEFAULT_CLAUDE_MODEL.to_string(),
             max_tokens: 1024,
             temperature: 0.7,
         };
@@ -248,8 +302,9 @@ mod tests {
 
         let body = provider.build_request_body(&messages, Some("Be helpful"), false);
 
-        assert_eq!(body["model"], "claude-3-5-sonnet-20241022");
-        assert_eq!(body["max_tokens"], 1024);
+        assert_eq!(body["model"], DEFAULT_CLAUDE_MODEL);
+        assert_eq!(body["max_tokens"], MIN_MAX_TOKENS);
+        assert!(body.get("temperature").is_none());
         assert_eq!(body["system"], "Be helpful");
         assert_eq!(body["stream"], false);
         assert!(body["messages"].is_array());
@@ -269,7 +324,10 @@ mod tests {
         let provider = ClaudeProvider::new(config);
 
         let json = serde_json::json!({
-            "content": [{ "type": "text", "text": "Hello there!" }],
+            "content": [
+                { "type": "thinking", "thinking": "" },
+                { "type": "text", "text": "Hello there!" }
+            ],
             "stop_reason": "end_turn",
             "usage": { "input_tokens": 10, "output_tokens": 5 }
         });
@@ -314,7 +372,21 @@ event: message_stop
 data: {"type":"message_stop"}
 "#;
 
-        let chunks = parse_sse_stream(data);
+        let chunks = parse_sse_stream(data).unwrap();
         assert_eq!(chunks, vec!["Hello", " world"]);
+    }
+
+    #[test]
+    fn stream_failures_are_reported() {
+        let refused = r#"data: {"type":"message_delta","delta":{"stop_reason":"refusal"}}"#;
+        assert!(parse_sse_stream(refused).is_err());
+
+        let failed = r#"data: {"type":"error","error":{"message":"Overloaded"}}"#;
+        assert!(parse_sse_stream(failed)
+            .unwrap_err()
+            .to_string()
+            .contains("Overloaded"));
+
+        assert!(parse_sse_stream("").is_err());
     }
 }

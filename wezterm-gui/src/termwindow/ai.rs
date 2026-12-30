@@ -435,7 +435,7 @@ impl crate::TermWindow {
                 enabled: true,
                 provider: crate::ai::AIProviderType::Claude,
                 api_key: Some(api_key),
-                model: "claude-3-5-sonnet-20241022".to_string(),
+                model: crate::ai::claude_model(),
                 stream: true,
                 ..AIConfig::default()
             };

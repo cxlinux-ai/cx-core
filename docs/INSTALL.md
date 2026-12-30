@@ -105,10 +105,10 @@ cargo build --release
 ### Build Specific Binaries
 ```bash
 # GUI application only
-cargo build --release -p wezterm-gui
+cargo build --release -p cx-terminal-gui
 
 # CLI only
-cargo build --release -p wezterm
+cargo build --release -p cx-terminal
 
 # Mux server
 cargo build --release -p wezterm-mux-server
@@ -123,9 +123,9 @@ cargo build --release
 
 # Copy to local bin
 mkdir -p ~/.local/bin
-cp target/release/wezterm ~/.local/bin/cx-terminal
-cp target/release/wezterm-gui ~/.local/bin/cx-terminal-gui
-cp target/release/wezterm-mux-server ~/.local/bin/cx-mux-server
+cp target/release/cx-terminal ~/.local/bin/cx-terminal
+cp target/release/cx-terminal-gui ~/.local/bin/cx-terminal-gui
+cp target/release/cx-mux-server ~/.local/bin/cx-mux-server
 
 # Add to PATH (add to ~/.bashrc or ~/.zshrc)
 export PATH="$HOME/.local/bin:$PATH"
@@ -133,9 +133,9 @@ export PATH="$HOME/.local/bin:$PATH"
 
 ### Install System-Wide (Linux)
 ```bash
-sudo install -Dm755 target/release/wezterm /usr/bin/cx-terminal
-sudo install -Dm755 target/release/wezterm-gui /usr/bin/cx-terminal-gui
-sudo install -Dm755 target/release/wezterm-mux-server /usr/bin/cx-mux-server
+sudo install -Dm755 target/release/cx-terminal /usr/bin/cx-terminal
+sudo install -Dm755 target/release/cx-terminal-gui /usr/bin/cx-terminal-gui
+sudo install -Dm755 target/release/cx-mux-server /usr/bin/cx-mux-server
 ```
 
 ### Install Shell Integration
@@ -216,7 +216,7 @@ For development with faster iteration:
 ```bash
 # Watch mode (requires cargo-watch)
 cargo install cargo-watch
-cargo watch -x 'build -p wezterm-gui'
+cargo watch -x 'build -p cx-terminal-gui'
 
 # Run tests
 cargo test

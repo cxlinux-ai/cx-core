@@ -1,17 +1,17 @@
 //! License enforcement at startup
 //!
-//! Ensures users have a valid license (including free tier) before using CX Terminal.
+//! The free Core tier needs no license. A license that is present must be valid.
 
 use super::{get_subscription_manager, License, LicenseError, LicenseValidator, SubscriptionTier};
-use anyhow::{anyhow, Result};
+use anyhow::Result;
 
 /// Result of license check
 #[derive(Debug)]
 pub enum LicenseCheckResult {
     /// License is valid
     Valid(License),
-    /// No license found - need registration
-    NeedsRegistration,
+    /// No license found: the free Core tier applies
+    Unlicensed,
     /// License expired
     Expired,
     /// License invalid (hardware mismatch, revoked, etc.)
@@ -48,182 +48,141 @@ pub fn check_license_on_startup() -> LicenseCheckResult {
 
             LicenseCheckResult::Valid(license.clone())
         }
-        None => LicenseCheckResult::NeedsRegistration,
+        None => LicenseCheckResult::Unlicensed,
     }
 }
 
-/// Enforce license requirements
-/// Returns Ok(()) if allowed to proceed, Err if should block
+/// Apply the license found at startup. Never blocks or waits: the terminal itself is free.
+///
+/// CX Terminal: a license that is missing, expired, invalid or cannot be validated
+/// leaves the terminal on the free Core tier, with paid features locked, and says why.
 pub fn enforce_license() -> Result<()> {
+    // CX Terminal: a license file that cannot be read is not the same as no license.
+    if let Err(err) = LicenseValidator::new().load_license() {
+        if !matches!(err, LicenseError::NotFound) {
+            log::error!("License file unreadable: {}", err);
+            report_free_tier(
+                "Your license file could not be read. Run `cx activate <your-license-key>` \
+                 again, or contact support@cxlinux.com",
+            );
+            return Ok(());
+        }
+    }
+
     match check_license_on_startup() {
         LicenseCheckResult::Valid(_license) => {
             log::info!("License valid, proceeding with startup");
-            Ok(())
         }
-        LicenseCheckResult::NeedsRegistration => {
-            log::warn!("No license found - registration required");
-            show_registration_required();
-            Err(anyhow!("CX Terminal requires registration. Please visit https://cxlinux.com/pricing to get started."))
-        }
-        LicenseCheckResult::Expired => {
-            log::warn!("License expired");
-            show_license_expired();
-            Err(anyhow!(
-                "Your CX Terminal license has expired. Please renew at https://cxlinux.com/pricing"
-            ))
+        LicenseCheckResult::Unlicensed => {
+            log::info!("No license found, starting on the free Core tier");
         }
         LicenseCheckResult::Invalid(reason) => {
             log::error!("License invalid: {}", reason);
-            show_license_invalid(&reason);
-            Err(anyhow!(
-                "License invalid: {}. Please contact support@cxlinux.com",
+            report_free_tier(&format!(
+                "Your license is not valid ({}). Run `cx activate <your-license-key>` or \
+                 contact support@cxlinux.com",
                 reason
-            ))
+            ));
         }
-        LicenseCheckResult::NeedsOnlineValidation => {
-            log::warn!("License needs online validation (grace period expired)");
-            // Try to validate online
-            match try_online_validation() {
-                Ok(()) => {
-                    log::info!("Online validation successful");
-                    Ok(())
-                }
-                Err(e) => {
-                    log::error!("Online validation failed: {}", e);
-                    show_validation_required();
-                    Err(anyhow!("Unable to validate license. Please check your internet connection or contact support@cxlinux.com"))
-                }
-            }
-        }
+        // The stored date is from activation or the last check, so a renewed
+        // subscription looks expired until the server is asked. The server is asked
+        // from another thread: a slow or silent server must not delay the window.
+        LicenseCheckResult::Expired => validate_in_background(true),
+        LicenseCheckResult::NeedsOnlineValidation => validate_in_background(false),
     }
-}
-
-/// Show registration required dialog/message
-fn show_registration_required() {
-    // Show toast notification with click-to-open URL
-    wezterm_toast_notification::persistent_toast_notification_with_click_to_open_url(
-        "CX Terminal - Registration Required",
-        "Click here to register at cxlinux.com/pricing",
-        "https://cxlinux.com/pricing",
-    );
-
-    // Also print to stderr for terminal users
-    eprintln!();
-    eprintln!("╔══════════════════════════════════════════════════════════════╗");
-    eprintln!("║               CX Terminal - Registration Required            ║");
-    eprintln!("╠══════════════════════════════════════════════════════════════╣");
-    eprintln!("║                                                              ║");
-    eprintln!("║  CX Terminal requires registration to use.                   ║");
-    eprintln!("║                                                              ║");
-    eprintln!("║  Free tier includes:                                         ║");
-    eprintln!("║  • 1 system                                                  ║");
-    eprintln!("║  • 3 AI agents                                               ║");
-    eprintln!("║  • 50 AI queries/day                                         ║");
-    eprintln!("║  • Local LLM support                                         ║");
-    eprintln!("║                                                              ║");
-    eprintln!("║  Register at: https://cxlinux.com/pricing                    ║");
-    eprintln!("║                                                              ║");
-    eprintln!("║  After registration, activate with:                          ║");
-    eprintln!("║  cx activate <your-license-key>                              ║");
-    eprintln!("║                                                              ║");
-    eprintln!("╚══════════════════════════════════════════════════════════════╝");
-    eprintln!();
-}
-
-/// Show license expired dialog/message
-fn show_license_expired() {
-    wezterm_toast_notification::persistent_toast_notification_with_click_to_open_url(
-        "CX Terminal - License Expired",
-        "Click here to renew at cxlinux.com/pricing",
-        "https://cxlinux.com/pricing",
-    );
-
-    eprintln!();
-    eprintln!("╔══════════════════════════════════════════════════════════════╗");
-    eprintln!("║               CX Terminal - License Expired                  ║");
-    eprintln!("╠══════════════════════════════════════════════════════════════╣");
-    eprintln!("║                                                              ║");
-    eprintln!("║  Your CX Terminal license has expired.                       ║");
-    eprintln!("║                                                              ║");
-    eprintln!("║  Renew at: https://cxlinux.com/pricing                       ║");
-    eprintln!("║                                                              ║");
-    eprintln!("║  Questions? Contact: support@cxlinux.com                     ║");
-    eprintln!("║                                                              ║");
-    eprintln!("╚══════════════════════════════════════════════════════════════╝");
-    eprintln!();
-}
-
-/// Show license invalid dialog/message
-fn show_license_invalid(reason: &str) {
-    wezterm_toast_notification::persistent_toast_notification(
-        "CX Terminal - License Invalid",
-        &format!("License invalid: {}. Contact support@cxlinux.com", reason),
-    );
-
-    eprintln!();
-    eprintln!("╔══════════════════════════════════════════════════════════════╗");
-    eprintln!("║               CX Terminal - License Invalid                  ║");
-    eprintln!("╠══════════════════════════════════════════════════════════════╣");
-    eprintln!("║                                                              ║");
-    eprintln!(
-        "║  Your license is invalid: {}                                 ",
-        reason
-    );
-    eprintln!("║                                                              ║");
-    eprintln!("║  This may happen if:                                         ║");
-    eprintln!("║  • License is bound to different hardware                    ║");
-    eprintln!("║  • License has been revoked                                  ║");
-    eprintln!("║  • License key was entered incorrectly                       ║");
-    eprintln!("║                                                              ║");
-    eprintln!("║  Contact: support@cxlinux.com                                ║");
-    eprintln!("║                                                              ║");
-    eprintln!("╚══════════════════════════════════════════════════════════════╝");
-    eprintln!();
-}
-
-/// Show validation required message
-fn show_validation_required() {
-    wezterm_toast_notification::persistent_toast_notification(
-        "CX Terminal - Validation Required",
-        "License validation required. Please connect to the internet.",
-    );
-
-    eprintln!();
-    eprintln!("╔══════════════════════════════════════════════════════════════╗");
-    eprintln!("║          CX Terminal - Online Validation Required            ║");
-    eprintln!("╠══════════════════════════════════════════════════════════════╣");
-    eprintln!("║                                                              ║");
-    eprintln!("║  Your license needs to be validated online.                  ║");
-    eprintln!("║  (Offline grace period: 7 days)                              ║");
-    eprintln!("║                                                              ║");
-    eprintln!("║  Please ensure you have an internet connection and try again.║");
-    eprintln!("║                                                              ║");
-    eprintln!("║  Contact: support@cxlinux.com                                ║");
-    eprintln!("║                                                              ║");
-    eprintln!("╚══════════════════════════════════════════════════════════════╝");
-    eprintln!();
-}
-
-/// Try to validate license online
-fn try_online_validation() -> Result<()> {
-    let manager = get_subscription_manager();
-    let mut manager = manager.write();
-
-    // Get mutable license
-    if let Some(license) = manager.license().cloned() {
-        let validator = LicenseValidator::new();
-        let mut license = license;
-
-        // Use tokio runtime for async validation
-        let rt = tokio::runtime::Runtime::new()?;
-        rt.block_on(async { validator.validate_online(&mut license).await })
-            .map_err(|e| anyhow!("Online validation failed: {}", e))?;
-
-        // Update the license in manager
-        manager.update_license(license)?;
-    }
-
     Ok(())
+}
+
+/// Lock paid features and tell the user why, on stderr and as a notification.
+fn report_free_tier(problem: &str) {
+    get_subscription_manager().write().use_free_tier();
+    let notice = free_tier_notice(problem);
+    wezterm_toast_notification::persistent_toast_notification("CX Terminal", &notice);
+    eprintln!("CX Terminal: {}", notice);
+}
+
+fn free_tier_notice(problem: &str) -> String {
+    format!(
+        "{}. Until then CX Terminal runs on the free Core tier and paid features are off.",
+        problem.trim_end_matches('.')
+    )
+}
+
+/// What to tell the user when the license server did not confirm the license.
+fn validation_problem(err: &LicenseError, was_expired: bool) -> String {
+    match err {
+        LicenseError::Revoked => {
+            "Your license has been revoked. Contact support@cxlinux.com".to_string()
+        }
+        LicenseError::InvalidKey(reason) => format!(
+            "The license server did not accept your license ({}). Run \
+             `cx activate <your-license-key>` again, or contact support@cxlinux.com",
+            reason
+        ),
+        LicenseError::Expired => {
+            "Your license has expired. Renew at https://cxlinux.com/pricing".to_string()
+        }
+        _ if was_expired => "Your license has expired and the license server could not be \
+                             reached to check for a renewal. Renew at https://cxlinux.com/pricing"
+            .to_string(),
+        _ => "Your license could not be validated because the license server could not be \
+              reached. Check your internet connection"
+            .to_string(),
+    }
+}
+
+/// Ask the license server about the stored license without holding up startup.
+fn validate_in_background(was_expired: bool) {
+    let spawned = std::thread::Builder::new()
+        .name("cx-license-check".into())
+        .spawn(move || match try_online_validation() {
+            Ok(()) => log::info!("License validated online"),
+            Err(err) => {
+                log::warn!("Online license validation failed: {}", err);
+                report_free_tier(&validation_problem(&err, was_expired));
+            }
+        });
+    if let Err(err) = spawned {
+        log::error!("Could not start the license check: {}", err);
+        report_free_tier(&validation_problem(
+            &LicenseError::ServerUnreachable,
+            was_expired,
+        ));
+    }
+}
+
+/// Validate the stored license online and apply the result.
+///
+/// The manager is locked only to read the license and to store the answer, never
+/// while waiting for the server.
+fn try_online_validation() -> Result<(), LicenseError> {
+    let Some(mut license) = get_subscription_manager().read().license().cloned() else {
+        return Ok(());
+    };
+
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map_err(|e| LicenseError::NetworkError(e.to_string()))?;
+    let validator = LicenseValidator::new();
+    let result = rt.block_on(validator.validate_online(&mut license));
+
+    let stored = validator.load_license().ok();
+    let current = license_to_apply(license, result, stored)?;
+    get_subscription_manager().write().update_license(current)
+}
+
+/// A license activated while the request was in flight replaces the one that
+/// was checked, whether that check passed or failed.
+fn license_to_apply(
+    checked: License,
+    result: Result<(), LicenseError>,
+    stored: Option<License>,
+) -> Result<License, LicenseError> {
+    match stored {
+        Some(stored) if stored.key != checked.key => Ok(stored),
+        _ => result.map(|()| checked),
+    }
 }
 
 #[cfg(test)]
@@ -231,13 +190,73 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_license_activated_during_the_check_replaces_the_checked_one() {
+        let license = |key: &str| License {
+            id: key.into(),
+            email: String::new(),
+            name: None,
+            tier: SubscriptionTier::Pro,
+            key: key.into(),
+            issued_at: chrono::Utc::now(),
+            expires_at: chrono::Utc::now() + chrono::Duration::days(30),
+            hardware_fingerprint: None,
+            last_validated: None,
+            stripe_customer_id: None,
+            stripe_subscription_id: None,
+            organization_id: None,
+            organization_name: None,
+            metadata: Default::default(),
+        };
+        let applied = |result, stored: Option<&str>| {
+            license_to_apply(license("old"), result, stored.map(license)).map(|l| l.key)
+        };
+        // The old key was rejected, but a new one was activated meanwhile.
+        assert_eq!(
+            applied(Err(LicenseError::Revoked), Some("new")).unwrap(),
+            "new"
+        );
+        assert_eq!(applied(Ok(()), Some("new")).unwrap(), "new");
+        assert_eq!(applied(Ok(()), Some("old")).unwrap(), "old");
+        assert_eq!(applied(Ok(()), None).unwrap(), "old");
+        // Nothing replaced it: the failure stands.
+        assert!(matches!(
+            applied(Err(LicenseError::Revoked), Some("old")),
+            Err(LicenseError::Revoked)
+        ));
+        assert!(applied(Err(LicenseError::Revoked), None).is_err());
+    }
+
+    #[test]
+    fn a_rejected_license_is_not_blamed_on_the_network() {
+        let revoked = validation_problem(&LicenseError::Revoked, false);
+        assert!(revoked.contains("revoked") && !revoked.contains("internet"));
+        let rejected = validation_problem(
+            &LicenseError::InvalidKey("not activated on this device".into()),
+            false,
+        );
+        assert!(rejected.contains("not activated on this device"));
+        assert!(rejected.contains("cx activate") && !rejected.contains("internet"));
+        let offline = validation_problem(&LicenseError::NetworkError("timed out".into()), false);
+        assert!(offline.contains("internet"));
+        let expired = validation_problem(&LicenseError::NetworkError("timed out".into()), true);
+        assert!(expired.contains("expired") && expired.contains("pricing"));
+    }
+
+    #[test]
+    fn notice_says_what_still_works() {
+        let notice = free_tier_notice("Your license has expired.");
+        assert!(notice.starts_with("Your license has expired. Until then"));
+        assert!(notice.contains("free Core tier"));
+    }
+
+    #[test]
     fn test_license_check_no_license() {
-        // Without a license file, should return NeedsRegistration
+        // Without a license file, should return Unlicensed
         // This test relies on no license being present
         let result = check_license_on_startup();
         assert!(matches!(
             result,
-            LicenseCheckResult::NeedsRegistration | LicenseCheckResult::Valid(_)
+            LicenseCheckResult::Unlicensed | LicenseCheckResult::Valid(_)
         ));
     }
 }

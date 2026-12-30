@@ -55,7 +55,7 @@
 
 ## What is CX Linux?
 
-CX Linux is an AI-native operating system that simplifies system administration through natural language. It provides an intelligent terminal interface that understands your intent, automates complex tasks, and learns from your workflow.
+CX Linux is an AI-native operating system that simplifies system administration through natural language. It provides an intelligent terminal interface that understands your intent, and helps you automate complex tasks.
 
 ---
 
@@ -92,11 +92,10 @@ cargo build --release -p cx-terminal
 sudo cp target/release/cx-terminal /usr/local/bin/
 sudo ln -sf /usr/local/bin/cx-terminal /usr/local/bin/cx
 
-# Optional: the GPU terminal and AI side panel. Running `cx` with no
-# subcommand launches the GUI binary, which it looks for as `wezterm-gui`
-# in the same directory.
+# Optional: the GPU terminal. Running `cx` with no
+# subcommand launches `cx-terminal-gui` from the same directory.
 cargo build --release -p cx-terminal-gui
-sudo cp target/release/cx-terminal-gui /usr/local/bin/wezterm-gui
+sudo cp target/release/cx-terminal-gui /usr/local/bin/
 ```
 
 ---
@@ -108,9 +107,10 @@ sudo cp target/release/cx-terminal-gui /usr/local/bin/wezterm-gui
 | Command | Description |
 |---------|-------------|
 | `cx ask` | Ask in natural language; shows the suggested commands (add `-d` to run AI suggestions after a `[y/N]` confirmation) |
-| `cx install` | Install packages using natural language (e.g. `cx install cuda drivers`) |
+| `cx install` | Find the packages for a request (e.g. `cx install cuda drivers`) and preview the install; add `-d` to run it after a `[y/N]` confirmation |
+| `cx new` | Create a project from a template (`cx new --list` shows them) |
 | `cx what` | Ask about your system (e.g. `cx what packages use the most disk space`) |
-| `cx fix` | Fix errors using AI assistance |
+| `cx fix` | Fix errors using AI assistance; run `cx setup shell` once so it knows the last command that failed |
 | `cx explain` | Explain a command or concept |
 | `cx ai download` | Download the local CX model (~5 GB) for offline answers |
 | `python -m cx.dependency_conflict_predictor` | Pre-install apt/pip conflict prediction with confidence + suggestions |
@@ -118,10 +118,7 @@ sudo cp target/release/cx-terminal-gui /usr/local/bin/wezterm-gui
 ### Core Capabilities
 
 - **Natural Language Interface**: Execute complex tasks with simple commands
-- **AI Side-Panel**: Integrated LLM panel (Ctrl+Space) with full terminal context
-- **Voice Support**: Hands-free operations via native audio capture
-- **Workflow Learning**: Local models that learn your command patterns
-- **Command Blocks**: Visual output grouping with interactive AI diagnosis
+- **System Dashboard**: Live system stats in the terminal (Ctrl+Space)
 
 ---
 
@@ -144,7 +141,7 @@ sudo cp target/release/cx-terminal-gui /usr/local/bin/wezterm-gui
 ```bash
 # Enable AI (pick one): local model, Claude API, or your Ollama server
 cx ai download
-# export ANTHROPIC_API_KEY=...
+# export ANTHROPIC_API_KEY=...   # CX_CLAUDE_MODEL=... picks another Claude model
 # export OLLAMA_HOST=http://...
 
 # Ask a question (shows commands, runs nothing)
@@ -174,7 +171,7 @@ cx license status
 ## 🛡️ Safety & Security
 
 - **AI suggestions are previews**: commands suggested by the AI are shown, not run, unless you add `-d`; then `cx` asks `[y/N]` first (`-y` skips the prompt)
-- **Built-in CX actions ask first**: requests that match a built-in CX action (for example "save my work" → `cx save`) are offered with `Run this? [Y/n]`, where Enter means yes
+- **Built-in CX actions follow the same rule**: a request that matches one (for example "create a python project called demo" → `cx new python demo`) is previewed, and needs `-d` and a `[y/N]` confirmation to run. Only listing commands such as `cx new --list` run right away
 - **No input is never consent**: at a `[y/N]` prompt, empty input or EOF means No. Two caveats: `-y` skips the prompt entirely, and piped input such as `echo y |` counts as an answer
 - **Local-first AI**: with the downloaded model, questions are answered on your machine. Add `--local` to guarantee it: without `--local`, if the local model fails to load or answer, `cx` falls back to Claude (`ANTHROPIC_API_KEY`) or Ollama (`OLLAMA_HOST`) when you've configured them
 

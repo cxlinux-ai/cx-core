@@ -3,52 +3,50 @@
 # Licensed under the Business Source License 1.1
 #
 # CX Terminal Shell Integration for Bash
-# Captures stderr of failed commands for 'cx fix'
+# Records the last failed command and its exit code for 'cx fix'.
+#
+# It does not capture the command's output: that would mean putting a pipe
+# between every program and the terminal, which turns off colors and progress
+# bars and can store secrets on disk. Pass the message yourself when it matters:
+#   cx fix "permission denied on /var/www"
+#
+# Commands your shell keeps out of history (HISTCONTROL=ignorespace) are skipped.
+# So is an immediate repeat of the same command under HISTCONTROL=ignoredups: bash
+# gives both the same history entry, and the two cases cannot be told apart.
 
 # Only run in interactive shells
 if [[ $- != *i* ]]; then
     return
 fi
 
-__cx_err_capture() {
-    local exit_code=$?
-    
-    if [ $exit_code -ne 0 ]; then
-        if [ -s "$HOME/.cx/stderr.tmp" ]; then
-            # Get the last command from history
-            local last_cmd=$(history 1 | sed 's/^[ ]*[0-9]*[ ]*//')
-            
-            # Don't capture if it was 'cx fix' or similar
-            if [[ "$last_cmd" =~ ^cx\ fix ]]; then
-                : > "$HOME/.cx/stderr.tmp"
-                return
-            fi
-
-            {
-                echo "Command: $last_cmd"
-                echo "Exit Code: $exit_code"
-                echo "--- Stderr ---"
-                cat "$HOME/.cx/stderr.tmp"
-            } > "$HOME/.cx/last_error"
+__cx_record_failure() {
+    local exit_code=$? entry number command
+    entry=$(HISTTIMEFORMAT="" builtin history 1)
+    if [[ $entry =~ ^[[:space:]]*([0-9]+)[*]?[[:space:]]+(.*)$ ]]; then
+        number=${BASH_REMATCH[1]}
+        command=${entry#*"$number"}
+        command=${command#"${command%%[!* ]*}"}
+        # Skip the first prompt, an empty Enter and unrecorded commands, where
+        # the newest history entry is not the command that just ran. Skip Ctrl+C.
+        # The text is compared too: with erasedups a new command can reuse a number.
+        if [[ -n ${__cx_history_number-} && "$number $command" != "$__cx_history_number" ]] &&
+            ((exit_code != 0 && exit_code != 130)) &&
+            [[ ! $command =~ ^(cx|cx-terminal)[[:space:]]+fix ]]; then
+            (
+                umask 077
+                mkdir -p "$HOME/.cx" && rm -f "$HOME/.cx/last_error" &&
+                    printf 'Command: %s\nExit Code: %s\n' "$command" "$exit_code" >"$HOME/.cx/last_error"
+            ) 2>/dev/null
         fi
+        __cx_history_number="$number $command"
+    else
+        # History is still empty, so the next entry will be a new command.
+        __cx_history_number=0
     fi
-    # Clear for next command
-    : > "$HOME/.cx/stderr.tmp"
+    # Later prompt hooks still need to see the command's own exit code.
+    return "$exit_code"
 }
 
-# Inject into PROMPT_COMMAND
-if [[ ! "$PROMPT_COMMAND" =~ __cx_err_capture ]]; then
-    if [[ -z "$PROMPT_COMMAND" ]]; then
-        PROMPT_COMMAND="__cx_err_capture"
-    else
-        PROMPT_COMMAND="__cx_err_capture; $PROMPT_COMMAND"
-    fi
+if [[ ! "${PROMPT_COMMAND-}" =~ __cx_record_failure ]]; then
+    PROMPT_COMMAND="__cx_record_failure${PROMPT_COMMAND:+; $PROMPT_COMMAND}"
 fi
-
-# Ensure .cx directory exists
-mkdir -p "$HOME/.cx"
-
-# Global stderr capture
-# Note: we use 'tee' to ensure the user still sees the error on their screen.
-# We redirect stderr (2) through tee which also writes to stderr.tmp
-exec 2> >(tee "$HOME/.cx/stderr.tmp" >&2)

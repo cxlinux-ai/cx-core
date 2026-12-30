@@ -174,26 +174,41 @@ pub fn mask_license_key(key: &str) -> String {
     format!("****{}", suffix)
 }
 
-/// Generate a hardware fingerprint for this machine
+/// Generate a hardware fingerprint for this machine.
+///
+/// CX Terminal: every input must survive a reboot. The license server ties an
+/// activation to this value, so a per-boot input such as
+/// `/proc/sys/kernel/random/boot_id` would turn each restart into a new device.
 pub fn generate_hardware_id() -> String {
+    hardware_id_from(
+        hostname::get()
+            .ok()
+            .map(|h| h.to_string_lossy().into_owned())
+            .as_deref(),
+        fs::read_to_string("/etc/machine-id").ok().as_deref(),
+        std::env::var("USER").ok().as_deref(),
+    )
+}
+
+fn hardware_id_from(
+    hostname: Option<&str>,
+    machine_id: Option<&str>,
+    user: Option<&str>,
+) -> String {
     use std::collections::hash_map::DefaultHasher;
     use std::hash::{Hash, Hasher};
 
     let mut hasher = DefaultHasher::new();
 
-    if let Ok(hostname) = hostname::get() {
-        hostname.to_string_lossy().hash(&mut hasher);
+    if let Some(hostname) = hostname {
+        hostname.hash(&mut hasher);
     }
 
-    if let Ok(machine_id) = fs::read_to_string("/etc/machine-id") {
+    if let Some(machine_id) = machine_id {
         machine_id.trim().hash(&mut hasher);
     }
 
-    if let Ok(boot_id) = fs::read_to_string("/proc/sys/kernel/random/boot_id") {
-        boot_id.trim().hash(&mut hasher);
-    }
-
-    if let Ok(user) = std::env::var("USER") {
+    if let Some(user) = user {
         user.hash(&mut hasher);
     }
 
@@ -450,6 +465,18 @@ mod tests {
         let id2 = generate_hardware_id();
         assert_eq!(id1, id2);
         assert_eq!(id1.len(), 16);
+    }
+
+    /// Pins the ID for known inputs. If this value changes, every activated device
+    /// looks new to the license server, so treat a failure as a breaking change.
+    #[test]
+    fn hardware_id_is_pinned_and_depends_only_on_its_inputs() {
+        let id = hardware_id_from(Some("host"), Some("0123456789abcdef\n"), Some("alice"));
+        assert_eq!(id, "849db3635bb69521");
+        assert_ne!(
+            id,
+            hardware_id_from(Some("host"), Some("fedcba9876543210\n"), Some("alice"))
+        );
     }
 
     #[test]

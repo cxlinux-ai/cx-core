@@ -63,7 +63,7 @@ curl -sS -X POST https://license.cxlinux.com/api/v1/licenses/activate \
 
 - Module: `wezterm/src/cli/license.rs` — stores key in `~/.cx/license.key`, talks to `https://license.cxlinux.com`.
 - Commands: `ActivateCommand`, `LicenseCommand` in `wezterm/src/cli/mod.rs`.
-- Hardware ID: hash of hostname, `/etc/machine-id`, boot_id, `USER` (see `generate_hardware_id()`).
+- Hardware ID: hash of hostname, `/etc/machine-id` and `USER`, all stable across reboots (see `generate_hardware_id()`).
 
 **This PR fixes:**
 

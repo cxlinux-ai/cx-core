@@ -172,6 +172,7 @@ pub fn undo_last_transaction(execute: bool, auto_confirm: bool) -> Result<()> {
     let auto = effective_auto_confirm(execute, auto_confirm);
     match execution_gate(execute, auto) {
         ExecutionGate::PreviewOnly => {
+            eprintln!("Nothing was changed. To undo it: cx undo -d");
             append_audit(
                 "undo_preview",
                 Some(&record.undo),
